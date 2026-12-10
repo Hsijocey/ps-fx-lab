@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PS 图层样式 · 光照 复刻台</title>
+<style>
+:root{--bg:#1e1f22;--panel:#2a2b2f;--panel2:#323338;--line:#3d3e44;--txt:#e6e6e6;--dim:#9a9ba1;--acc:#3d8bfd;--ok:#46c37b}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.4 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%}
+header{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#17181a;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+header h1{font-size:15px;margin:0;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+button,.btn{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 11px;font:inherit;cursor:pointer;touch-action:manipulation}
+button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:active{filter:brightness(1.2)}
+#layout{display:flex;flex-direction:column}
+#stage{position:sticky;top:45px;z-index:10;background:#111214;border-bottom:1px solid var(--line)}
+#view{position:relative;height:42vh;overflow:auto;display:flex;align-items:center;justify-content:center;touch-action:pan-x pan-y}
+#view.chk{background-color:#bbb;background-image:linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%),linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+#wrap{position:relative;margin:auto;flex:none}
+#cv{display:block;image-rendering:pixelated;image-rendering:crisp-edges}
+#ov{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+#ov .h{pointer-events:auto;cursor:grab;touch-action:none}
+#bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;font-size:13px;color:var(--dim)}
+#bar select,#bar input[type=color]{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px}
+#stat{margin-left:auto;font-variant-numeric:tabular-nums}
+#ctl{padding:8px 8px 120px}
+.sec{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:8px 0;overflow:hidden}
+.sec>.hd{display:flex;align-items:center;gap:10px;padding:11px 12px;cursor:pointer;user-select:none}
+.sec>.hd .t{flex:1;font-weight:600}
+.sec>.hd .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+.sec>.hd .ar{color:var(--dim);transition:transform .15s}
+.sec.open>.hd .ar{transform:rotate(90deg)}
+.sec>.bd{display:none;padding:4px 12px 12px;border-top:1px solid var(--line)}
+.sec.open>.bd{display:block}
+.grp{font-size:12px;color:var(--dim);margin:10px 0 2px}
+.row{display:grid;grid-template-columns:84px 1fr 66px;gap:8px;align-items:center;min-height:40px}
+.row label{color:#cfd0d4;font-size:13px}
+.row input[type=range]{width:100%;height:28px;accent-color:var(--acc)}
+.row input[type=number]{width:100%;background:#1b1c1f;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 4px;font:inherit;text-align:right}
+.row select{grid-column:2 / span 2;background:#1b1c1f;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit}
+.row .cc{grid-column:2 / span 2;display:flex;gap:10px;align-items:center}
+input[type=color]{width:44px;height:30px;border:1px solid var(--line);border-radius:6px;background:none;padding:0}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
+.sw{position:relative;width:40px;height:24px;flex:none}
+.sw input{opacity:0;width:100%;height:100%;position:absolute;margin:0;cursor:pointer;z-index:1}
+.sw span{position:absolute;inset:0;background:#55565c;border-radius:12px;transition:.15s}
+.sw span::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}
+.sw input:checked+span{background:var(--ok)}
+.sw input:checked+span::after{left:19px}
+.ord{display:flex;gap:4px}
+.ord button{padding:2px 8px}
+.note{font-size:12px;color:var(--dim);margin:8px 0 0}
+.gbar{height:22px;border-radius:5px;border:1px solid var(--line);margin:6px 0;background-color:#bbb;background-image:linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%),linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%);background-size:10px 10px;background-position:0 0,5px 5px;position:relative;overflow:hidden}
+.gbar i{position:absolute;inset:0}
+.stop{display:grid;grid-template-columns:1fr 66px 48px 34px;gap:6px;align-items:center;margin:4px 0}
+.stop input[type=number]{background:#1b1c1f;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px 4px;text-align:right;width:100%}
+.stop button{padding:4px 0}
+#modal{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;z-index:50;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:16px}
+#modal.on{display:flex}
+#modal img{max-width:92vw;max-height:60vh;image-rendering:pixelated;background-color:#bbb;background-image:linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%),linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%);background-size:16px 16px;background-position:0 0,8px 8px}
+#modal .btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+#modal p{margin:0;color:var(--dim);font-size:13px;text-align:center}
+@media (min-width:900px){
+  #layout{flex-direction:row;align-items:flex-start}
+  #stage{flex:1;top:45px;height:calc(100vh - 45px);border-bottom:0;border-right:1px solid var(--line);display:flex;flex-direction:column}
+  #view{height:auto;flex:1}
+  #ctl{width:420px;flex:none;height:calc(100vh - 45px);overflow:auto;padding-bottom:40px}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>PS 2021 图层样式 · 光照效果 复刻台</h1>
+  <label class="btn" for="file">打开图片</label><input id="file" type="file" accept="image/*" hidden>
+  <button class="pri" id="exp">导出 PNG</button>
+</header>
+<div id="layout">
+  <div id="stage">
+    <div id="view" class="chk"><div id="wrap"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
+    <div id="bar">
+      <button id="orig">按住看原图</button>
+      缩放 <select id="zoom"><option value="fit">适应</option><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select>
+      背景 <select id="bgm"><option value="none">透明</option><option value="color">纯色图层</option></select>
+      <input type="color" id="bgc" value="#c8beaa">
+      <span id="stat"></span>
+    </div>
+  </div>
+  <div id="ctl"></div>
+</div>
+<div id="modal">
+  <img id="mimg" alt="">
+  <p>手机：长按图片可保存；或点下面的按钮</p>
+  <div class="btns"><a class="btn pri" id="mdl" download="ps-fx.png">下载 PNG</a><button id="msh" hidden>保存到相册 / 分享</button><button id="mcl">关闭</button></div>
+</div>
+<script src="engine.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>

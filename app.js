@@ -1,0 +1,388 @@
+﻿/* 界面：参数面板 → worker 里跑 engine.js → 画到 canvas */
+(function () {
+'use strict';
+const $ = s => document.querySelector(s);
+const MODES = [['Nrml', '正常'], ['Mltp', '正片叠底'], ['Scrn', '滤色'], ['Ovrl', '叠加'], ['SftL', '柔光'], ['HrdL', '强光'], ['linearLight', '线性光'],
+  ['CDdg', '颜色减淡'], ['linearDodge', '线性减淡(添加)'], ['CBrn', '颜色加深'], ['linearBurn', '线性加深'], ['Drkn', '变暗'], ['Lghn', '变亮'], ['Dfrn', '差值']];
+const GRAD_PRESETS = {
+  bt: { name: '黑 → 透明（PSD 里最常用）', colorStops: [{ l: 0, c: '#000000' }, { l: 100, c: '#ffffff' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 0 }] },
+  bw: { name: '黑 → 白', colorStops: [{ l: 0, c: '#000000' }, { l: 100, c: '#ffffff' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 100 }] },
+  wt: { name: '白 → 透明', colorStops: [{ l: 0, c: '#ffffff' }, { l: 100, c: '#ffffff' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 0 }] },
+  metal: { name: '金属条纹', colorStops: [{ l: 0, c: '#333333' }, { l: 32, c: '#dedbdb' }, { l: 63, c: '#333333' }, { l: 80, c: '#eeeeee' }, { l: 100, c: '#7e7c7c' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 100 }] },
+};
+// 默认值 = 截图里的斜面参数 + 112 个 PSD 里最常见的设置
+function defaults() {
+  return {
+    v: 1, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
+    global: { angle: 104, alt: 32 },
+    filterOrder: ['lighting', 'surface', 'motion'],
+    lighting: { on: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
+      exposure: 15, gloss: 58, metallic: 100, ambience: 64, ambColor: '#ffffff', texture: 'r', height: 10, whiteHigh: true },
+    surface: { on: false, radius: 5, threshold: 15 },
+    motion: { on: false, angle: 0, dist: 10 },
+    bevel: { on: true, tech: 'SfBL', depth: 126, dir: 'up', size: 0, soften: 0, angle: 104, alt: 32, useGlobal: true,
+      hlMode: 'linearLight', hlColor: '#ffffff', hlOpacity: 61, shMode: 'Mltp', shColor: '#000000', shOpacity: 45 },
+    innerShadow: { on: true, mode: 'Mltp', color: '#000000', opacity: 35, angle: -58, useGlobal: false, dist: 3, choke: 0, size: 7 },
+    gradOverlay: { on: true, mode: 'Mltp', opacity: 26, angle: 101, scale: 93, align: true, reverse: false, smooth: 100,
+      colorStops: GRAD_PRESETS.bt.colorStops.map(s => ({ ...s })), alphaStops: GRAD_PRESETS.bt.alphaStops.map(s => ({ ...s })) },
+    outerGlow: { on: true, mode: 'Mltp', color: '#000000', opacity: 92, spread: 0, size: 7, range: 50 },
+    dropShadow: { on: true, mode: 'Mltp', color: '#000000', opacity: 58, angle: 120, useGlobal: false, dist: 1, spread: 35, size: 1, knockout: true },
+  };
+}
+let S = defaults();
+try { const s = JSON.parse(localStorage.getItem('psfx_v1')); if (s && s.v === 1) S = Object.assign(defaults(), s); } catch (e) { }
+const save = () => { try { localStorage.setItem('psfx_v1', JSON.stringify(S)); } catch (e) { } };
+
+/* ---------- 面板定义 ---------- */
+const R = (k, label, min, max, step = 1, unit = '') => ({ t: 'range', k, label, min, max, step, unit });
+const SEL = (k, label, opts) => ({ t: 'select', k, label, opts });
+const COL = (k, label) => ({ t: 'color', k, label });
+const CHK = (k, label) => ({ t: 'check', k, label });
+const G = label => ({ t: 'grp', label });
+const ANG = (label = '角度') => ({ t: 'angle', label });
+const ALT = () => ({ t: 'alt', label: '高度' });
+const SECTIONS = [
+  { key: 'lighting', title: '光照效果', tag: '滤镜', filter: true, fields: [
+    G('聚光灯（在预览图上拖 ● 灯 和 ◎ 照射点）'), { t: 'light' },
+    COL('color', '颜色'), R('intensity', '强度', 0, 4, 0.01, '×'), R('focus', '聚光', 0.5, 20, 0.01),
+    G('属性'), R('exposure', '曝光度', -100, 100), R('gloss', '光泽', -100, 100), R('metallic', '金属质感', -100, 100),
+    R('ambience', '环境', -100, 100), COL('ambColor', '环境色'),
+    G('纹理（高度图）'), SEL('texture', '纹理', [['none', '无'], ['r', '红'], ['g', '绿'], ['b', '蓝'], ['a', '透明度']]),
+    R('height', '高度', 0, 100), CHK('whiteHigh', '白色部分凸起'),
+  ], note: '强度、聚光是 PS 文件里存的内部数值（强度 0.68 / 聚光 2.28 是你的 PSD 里最常见的）。灯高 z 以图片像素计。' },
+  { key: 'surface', title: '表面模糊', tag: '滤镜', filter: true, fields: [R('radius', '半径', 1, 100, 1, 'px'), R('threshold', '阈值', 2, 255, 1, '色阶')] },
+  { key: 'motion', title: '动感模糊', tag: '滤镜', filter: true, fields: [R('angle', '角度', -90, 90, 1, '°'), R('dist', '距离', 1, 300, 1, 'px')] },
+  { key: 'bevel', title: '斜面和浮雕', tag: '图层样式', fields: [
+    G('结构'), SEL('style', '样式', [['InrB', '内斜面']]), SEL('tech', '方法', [['SfBL', '平滑'], ['PrBL', '雕刻清晰']]),
+    R('depth', '深度', 1, 1000, 1, '%'), SEL('dir', '方向', [['up', '上'], ['down', '下']]), R('size', '大小', 0, 100, 1, 'px'), R('soften', '软化', 0, 16, 1, 'px'),
+    G('阴影'), ANG(), ALT(), CHK('useGlobal', '使用全局光'),
+    SEL('hlMode', '高光模式', MODES), COL('hlColor', '高光颜色'), R('hlOpacity', '不透明度', 0, 100, 1, '%'),
+    SEL('shMode', '阴影模式', MODES), COL('shColor', '阴影颜色'), R('shOpacity', '不透明度', 0, 100, 1, '%'),
+  ], note: '光泽等高线固定为“线性”。软化、雕刻清晰(大小≥1) 是近似，其余与 PS 2021 逐像素一致。' },
+  { key: 'innerShadow', title: '内阴影', tag: '图层样式', fields: [
+    SEL('mode', '混合模式', MODES), COL('color', '颜色'), R('opacity', '不透明度', 0, 100, 1, '%'),
+    ANG(), CHK('useGlobal', '使用全局光'), R('dist', '距离', 0, 100, 1, 'px'), R('choke', '阻塞', 0, 100, 1, '%'), R('size', '大小', 0, 100, 1, 'px')] },
+  { key: 'gradOverlay', title: '渐变叠加', tag: '图层样式', fields: [
+    SEL('mode', '混合模式', MODES), R('opacity', '不透明度', 0, 100, 1, '%'), { t: 'grad' }, CHK('reverse', '反向'),
+    SEL('gtype', '样式', [['lin', '线性']]), CHK('align', '与图层对齐'), R('angle', '角度', -180, 180, 1, '°'), R('scale', '缩放', 10, 150, 1, '%'),
+    R('smooth', '平滑度', 0, 100, 1, '%')] },
+  { key: 'outerGlow', title: '外发光', tag: '图层样式', fields: [
+    SEL('mode', '混合模式', MODES), R('opacity', '不透明度', 0, 100, 1, '%'), COL('color', '颜色'),
+    SEL('tech', '方法', [['SfBL', '柔和']]), R('spread', '扩展', 0, 100, 1, '%'), R('size', '大小', 0, 100, 1, 'px'), R('range', '范围', 1, 100, 1, '%')] },
+  { key: 'dropShadow', title: '投影', tag: '图层样式', fields: [
+    SEL('mode', '混合模式', MODES), COL('color', '颜色'), R('opacity', '不透明度', 0, 100, 1, '%'),
+    ANG(), CHK('useGlobal', '使用全局光'), R('dist', '距离', 0, 100, 1, 'px'), R('spread', '扩展', 0, 100, 1, '%'), R('size', '大小', 0, 100, 1, 'px'),
+    CHK('knockout', '图层挖空投影')] },
+  { key: 'global', title: '全局光', tag: '', always: true, fields: [R('angle', '角度', -180, 180, 1, '°'), R('alt', '高度', 0, 90, 1, '°')] },
+  { key: 'canvas', title: '画布', tag: '', always: true, fields: [{ t: 'canvas' }] },
+];
+const openSet = new Set(JSON.parse(localStorage.getItem('psfx_open') || '["bevel"]'));
+
+/* ---------- 生成控件 ---------- */
+const ctl = $('#ctl');
+function el(tag, attrs, ...kids) { const e = document.createElement(tag); for (const k in attrs || {}) { if (k === 'class') e.className = attrs[k]; else if (k.startsWith('on')) e[k] = attrs[k]; else e.setAttribute(k, attrs[k]); } for (const c of kids) if (c != null) e.append(c); return e; }
+function rangeRow(label, get, set, min, max, step, unit) {
+  const rg = el('input', { type: 'range', min, max, step }), nb = el('input', { type: 'number', min, max, step, inputmode: 'decimal' });
+  rg.value = nb.value = get();
+  rg.oninput = () => { nb.value = rg.value; set(+rg.value); };
+  nb.onchange = () => { const v = +nb.value; if (!isFinite(v)) return; rg.value = v; set(v); };
+  const r = el('div', { class: 'row' }, el('label', null, label + (unit ? `` : '')), rg, nb);
+  r._sync = () => { rg.value = nb.value = get(); };
+  return r;
+}
+function buildSection(sec) {
+  const st = sec.key === 'global' ? S.global : sec.key === 'canvas' ? S : S[sec.key];
+  const box = el('div', { class: 'sec' + (openSet.has(sec.key) ? ' open' : ''), 'data-k': sec.key });
+  const hd = el('div', { class: 'hd' });
+  if (!sec.always) {
+    const sw = el('label', { class: 'sw' }, el('input', { type: 'checkbox' }), el('span'));
+    sw.firstChild.checked = !!st.on;
+    sw.onclick = e => e.stopPropagation();
+    sw.firstChild.onchange = () => { st.on = sw.firstChild.checked; changed(); };
+    hd.append(sw);
+  }
+  hd.append(el('span', { class: 't' }, sec.title));
+  if (sec.tag) hd.append(el('span', { class: 'tag' }, sec.tag));
+  if (sec.filter) {
+    const up = el('button', { title: '上移' }, '↑'), dn = el('button', { title: '下移' }, '↓');
+    const mv = d => e => { e.stopPropagation(); const o = S.filterOrder, i = o.indexOf(sec.key), j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; buildAll(); changed(); };
+    up.onclick = mv(-1); dn.onclick = mv(1);
+    hd.append(el('span', { class: 'ord' }, up, dn));
+  }
+  hd.append(el('span', { class: 'ar' }, '▶'));
+  hd.onclick = () => { box.classList.toggle('open'); if (box.classList.contains('open')) openSet.add(sec.key); else openSet.delete(sec.key); localStorage.setItem('psfx_open', JSON.stringify([...openSet])); drawOverlay(); };
+  const bd = el('div', { class: 'bd' });
+  for (const f of sec.fields) bd.append(buildField(f, st, sec));
+  if (sec.note) bd.append(el('p', { class: 'note' }, sec.note));
+  box.append(hd, bd);
+  return box;
+}
+function buildField(f, st, sec) {
+  if (f.t === 'grp') return el('div', { class: 'grp' }, f.label);
+  if (f.t === 'range') return rangeRow(f.label, () => st[f.k], v => { st[f.k] = v; changed(); }, f.min, f.max, f.step, f.unit);
+  if (f.t === 'angle' || f.t === 'alt') {
+    const key = f.t === 'angle' ? 'angle' : 'alt';
+    const tgt = () => st.useGlobal ? S.global : st;
+    const r = rangeRow(f.label + (st.useGlobal ? '（全局）' : ''), () => tgt()[key], v => { tgt()[key] = v; changed(); syncAngles(); },
+      f.t === 'angle' ? -180 : 0, f.t === 'angle' ? 180 : 90, 1, '°');
+    r.classList.add('angrow'); return r;
+  }
+  if (f.t === 'select') {
+    const s = el('select'); for (const [v, n] of f.opts) s.append(el('option', { value: v }, n));
+    s.value = st[f.k] ?? f.opts[0][0]; s.onchange = () => { st[f.k] = s.value; changed(); };
+    return el('div', { class: 'row' }, el('label', null, f.label), s);
+  }
+  if (f.t === 'color') {
+    const c = el('input', { type: 'color' }); c.value = st[f.k]; c.oninput = () => { st[f.k] = c.value; changed(); };
+    return el('div', { class: 'row' }, el('label', null, f.label), el('div', { class: 'cc' }, c));
+  }
+  if (f.t === 'check') {
+    const c = el('input', { type: 'checkbox' }); c.checked = !!st[f.k];
+    c.onchange = () => { st[f.k] = c.checked; if (f.k === 'useGlobal') buildAll(); changed(); };
+    return el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' }, c, el('span', null, f.label)));
+  }
+  if (f.t === 'light') return buildLight(st);
+  if (f.t === 'grad') return buildGrad(st);
+  if (f.t === 'canvas') return buildCanvas();
+  return el('div');
+}
+function syncAngles() { document.querySelectorAll('.angrow').forEach(r => r._sync && r._sync()); }
+
+function buildLight(st) {
+  const box = el('div');
+  const dims = () => curDims();
+  const pxRow = (label, k, axis) => rangeRow(label, () => Math.round(st[k] * dims()[axis]),
+    v => { st[k] = v / dims()[axis]; changed(); drawOverlay(); }, -2 * 1000, 3 * 1000, 1, 'px');
+  const rows = [pxRow('灯 x', 'x', 0), pxRow('灯 y', 'y', 1), pxRow('灯高 z', 'zf', 1), pxRow('照射点 x', 'tx', 0), pxRow('照射点 y', 'ty', 1)];
+  const [W0, H0] = dims();
+  rows.forEach((r, i) => { const [rg, nb] = r.querySelectorAll('input'), D = i === 0 || i === 3 ? W0 : H0; rg.min = nb.min = -D; rg.max = nb.max = 2 * D; });
+  box.append(...rows);
+  box._rows = rows; lightRows = rows;
+  return box;
+}
+let lightRows = [];
+
+function buildGrad(st) {
+  const box = el('div');
+  const bar = el('div', { class: 'gbar' }, el('i'));
+  const pre = el('select'); pre.append(el('option', { value: '' }, '预设…'));
+  for (const k in GRAD_PRESETS) pre.append(el('option', { value: k }, GRAD_PRESETS[k].name));
+  pre.onchange = () => { const p = GRAD_PRESETS[pre.value]; if (!p) return; st.colorStops = p.colorStops.map(s => ({ ...s })); st.alphaStops = p.alphaStops.map(s => ({ ...s })); buildAll(); changed(); };
+  const list = el('div');
+  const paint = () => {
+    const cs = [...st.colorStops].sort((a, b) => a.l - b.l), as = [...st.alphaStops].sort((a, b) => a.l - b.l);
+    const sm = st.smooth / 100, cs2 = cs.map(s => ({ l: s.l / 100, v: hex(s.c) })), as2 = as.map(s => ({ l: s.l / 100, v: [s.o / 100] }));
+    const parts = [];
+    for (let i = 0; i <= 40; i++) { const t = i / 40, c = PSFX.gradEval(t, cs2, sm, 3), a = PSFX.gradEval(t, as2, sm, 1)[0];
+      parts.push(`rgba(${c.map(v => Math.round(v * 255)).join(',')},${a.toFixed(3)}) ${(t * 100).toFixed(1)}%`); }
+    bar.firstChild.style.background = `linear-gradient(90deg,${parts.join(',')})`;
+  };
+  const rebuild = () => {
+    list.innerHTML = '';
+    list.append(el('div', { class: 'grp' }, '色标（位置 % · 颜色）'));
+    st.colorStops.forEach((s, i) => {
+      const p = el('input', { type: 'range', min: 0, max: 100, step: 1 }), n = el('input', { type: 'number', min: 0, max: 100 }), c = el('input', { type: 'color' }), d = el('button', null, '✕');
+      p.value = n.value = s.l; c.value = s.c;
+      p.oninput = () => { s.l = +p.value; n.value = p.value; paint(); changed(); }; n.onchange = () => { s.l = +n.value; p.value = n.value; paint(); changed(); };
+      c.oninput = () => { s.c = c.value; paint(); changed(); };
+      d.onclick = () => { if (st.colorStops.length > 2) { st.colorStops.splice(i, 1); rebuild(); changed(); } };
+      list.append(el('div', { class: 'stop' }, p, n, c, d));
+    });
+    list.append(el('button', { onclick: () => { st.colorStops.push({ l: 50, c: '#808080' }); rebuild(); changed(); } }, '+ 色标'));
+    list.append(el('div', { class: 'grp' }, '不透明度色标（位置 % · 不透明度 %）'));
+    st.alphaStops.forEach((s, i) => {
+      const p = el('input', { type: 'range', min: 0, max: 100, step: 1 }), n = el('input', { type: 'number', min: 0, max: 100 }), o = el('input', { type: 'number', min: 0, max: 100 }), d = el('button', null, '✕');
+      p.value = n.value = s.l; o.value = s.o;
+      p.oninput = () => { s.l = +p.value; n.value = p.value; paint(); changed(); }; n.onchange = () => { s.l = +n.value; p.value = n.value; paint(); changed(); };
+      o.onchange = () => { s.o = Math.max(0, Math.min(100, +o.value)); paint(); changed(); };
+      d.onclick = () => { if (st.alphaStops.length > 2) { st.alphaStops.splice(i, 1); rebuild(); changed(); } };
+      list.append(el('div', { class: 'stop' }, p, n, o, d));
+    });
+    list.append(el('button', { onclick: () => { st.alphaStops.push({ l: 50, o: 100 }); rebuild(); changed(); } }, '+ 不透明度色标'));
+    paint();
+  };
+  rebuild(); gradPaint = paint;
+  box.append(el('div', { class: 'row' }, el('label', null, '渐变'), pre), bar, list);
+  return box;
+}
+let gradPaint = null;
+
+function buildCanvas() {
+  const box = el('div');
+  box.append(rangeRow('扩边', () => S.pad, v => { S.pad = Math.max(0, Math.round(v)); changed(); drawOverlay(); }, 0, 64, 1, 'px'));
+  box.append(el('p', { class: 'note' }, 'PS 会把效果裁在画布内；图标贴边时加一点扩边，投影/外发光就不会被切掉。'));
+  box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' },
+    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); buildAll(); changed(); } } }, '全部恢复默认'))));
+  return box;
+}
+function buildAll() {
+  ctl.innerHTML = '';
+  const order = [...S.filterOrder, 'bevel', 'innerShadow', 'gradOverlay', 'outerGlow', 'dropShadow', 'global', 'canvas'];
+  ctl.append(el('p', { class: 'note', style: 'margin:4px 4px 0' }, '计算顺序：滤镜（按下面顺序，可调）→ 图层样式（同 PS：投影 / 外发光在下，渐变叠加 → 内阴影 → 斜面在上）。'));
+  for (const k of order) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
+}
+
+/* ---------- 图像 ---------- */
+let src = null; // {w,h,u8}
+const cv = $('#cv'), cx = cv.getContext('2d');
+let lastOut = null;
+function curDims() { const p = S.pad | 0; return src ? [src.w + 2 * p, src.h + 2 * p] : [160, 160]; }
+function sampleImage() {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  g.fillStyle = '#7d848c'; g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#b8bec4'; g.beginPath(); g.arc(64, 64, 44, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#b3261e'; g.beginPath();
+  for (let i = 0; i < 10; i++) { const r = i % 2 ? 15 : 36, a = -Math.PI / 2 + i * Math.PI / 5; g[i ? 'lineTo' : 'moveTo'](64 + r * Math.cos(a), 64 + r * Math.sin(a)); }
+  g.closePath(); g.fill();
+  return c;
+}
+function setSource(canvasOrImg) {
+  let w = canvasOrImg.naturalWidth || canvasOrImg.width, h = canvasOrImg.naturalHeight || canvasOrImg.height;
+  const MAX = 1600, k = Math.min(1, MAX / Math.max(w, h));
+  if (k < 1) { w = Math.round(w * k); h = Math.round(h * k); }
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+  g.drawImage(canvasOrImg, 0, 0, w, h);
+  src = { w, h, u8: g.getImageData(0, 0, w, h).data };
+  buildAll();
+  if (k < 1) toast(`图片较大，已缩到 ${w}×${h}`);
+  changed(true);
+}
+$('#file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const url = URL.createObjectURL(f), im = new Image();
+  im.onload = () => { setSource(im); URL.revokeObjectURL(url); };
+  im.src = url; e.target.value = '';
+};
+
+/* ---------- 渲染 ---------- */
+const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+function buildCfg() {
+  const [W, H] = curDims(), L = S.lighting;
+  const filters = S.filterOrder.map(k => {
+    if (k === 'lighting') return { type: 'lighting', on: L.on, lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
+      exposure: L.exposure, gloss: L.gloss, metallic: L.metallic, ambience: L.ambience, ambColor: hex(L.ambColor), texture: L.texture, height: L.height, whiteHigh: L.whiteHigh };
+    if (k === 'surface') return { type: 'surface', on: S.surface.on, radius: S.surface.radius, threshold: S.surface.threshold };
+    return { type: 'motion', on: S.motion.on, angle: S.motion.angle, dist: S.motion.dist };
+  });
+  const c = o => Object.assign({}, o, { color: o.color && hex(o.color) });
+  const fx = {
+    global: S.global,
+    dropShadow: c(S.dropShadow), outerGlow: c(S.outerGlow), innerShadow: c(S.innerShadow),
+    gradOverlay: Object.assign({}, S.gradOverlay, { colorStops: S.gradOverlay.colorStops.map(s => ({ l: s.l / 100, c: hex(s.c) })), alphaStops: S.gradOverlay.alphaStops.map(s => ({ l: s.l / 100, o: s.o })) }),
+    bevel: Object.assign({}, S.bevel, { hlColor: hex(S.bevel.hlColor), shColor: hex(S.bevel.shColor) }),
+  };
+  return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null };
+}
+let worker = null, reqId = 0, busy = false, pending = false;
+try { worker = new Worker('worker.js?v=1'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
+let t0 = 0;
+function run() {
+  if (!src) return;
+  if (busy) { pending = true; return; }
+  busy = true; pending = false; t0 = performance.now();
+  const cfg = buildCfg(), id = ++reqId;
+  $('#stat').textContent = '计算中…';
+  if (worker) { const buf = src.u8.slice().buffer; worker.postMessage({ id, w: src.w, h: src.h, buf, cfg }, [buf]); }
+  else setTimeout(() => {
+    try { const out = PSFX.render(PSFX.fromRGBA8(src.w, src.h, src.u8), cfg); const u8 = PSFX.toRGBA8(out); onResult({ data: { id, w: out.w, h: out.h, buf: u8.buffer, ms: performance.now() - t0 } }); }
+    catch (err) { onResult({ data: { id, error: String(err) } }); }
+  }, 0);
+}
+function onResult(e) {
+  const m = e.data; busy = false;
+  if (m.error) { $('#stat').textContent = '出错：' + m.error.split('\n')[0]; console.error(m.error); }
+  else {
+    lastOut = { w: m.w, h: m.h, u8: new Uint8ClampedArray(m.buf) };
+    if (!holding) paintImage(lastOut);
+    $('#stat').textContent = `${m.w}×${m.h} · ${Math.round(m.ms)} ms`;
+  }
+  if (pending) run();
+}
+function paintImage(o) {
+  if (cv.width !== o.w || cv.height !== o.h) { cv.width = o.w; cv.height = o.h; layoutZoom(); }
+  cx.putImageData(new ImageData(o.u8, o.w, o.h), 0, 0);
+}
+let deb = null;
+function changed(now) {
+  save(); if (gradPaint) gradPaint();
+  clearTimeout(deb); deb = setTimeout(run, now ? 0 : 60);
+  drawOverlay();
+}
+
+/* ---------- 预览：缩放、原图、背景、灯的把手 ---------- */
+const view = $('#view'), wrap = $('#wrap');
+function layoutZoom() {
+  const [w, h] = [cv.width, cv.height];
+  let k;
+  if (S.zoom === 'fit') { k = Math.min((view.clientWidth - 16) / w, (view.clientHeight - 16) / h); k = k >= 1 ? Math.floor(k) : k; }
+  else k = +S.zoom;
+  wrap.style.width = (w * k) + 'px'; wrap.style.height = (h * k) + 'px';
+  cv.style.width = (w * k) + 'px'; cv.style.height = (h * k) + 'px';
+  drawOverlay();
+}
+$('#zoom').value = S.zoom; $('#zoom').onchange = e => { S.zoom = e.target.value; save(); layoutZoom(); };
+window.addEventListener('resize', layoutZoom);
+$('#bgm').value = S.bgMode; $('#bgc').value = S.bgColor;
+const applyBg = () => { view.classList.toggle('chk', S.bgMode === 'none'); view.style.background = S.bgMode === 'none' ? '' : '#111214'; $('#bgc').style.display = S.bgMode === 'color' ? '' : 'none'; };
+$('#bgm').onchange = e => { S.bgMode = e.target.value; applyBg(); changed(); };
+$('#bgc').oninput = e => { S.bgColor = e.target.value; changed(); };
+applyBg();
+let holding = false;
+const showOrig = on => {
+  holding = on;
+  if (on && src) { const p = S.pad | 0, W = src.w + 2 * p, H = src.h + 2 * p, u = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < src.h; y++) u.set(src.u8.subarray(y * src.w * 4, (y + 1) * src.w * 4), ((y + p) * W + p) * 4);
+    paintImage({ w: W, h: H, u8: u }); }
+  else if (lastOut) paintImage(lastOut);
+};
+const ob = $('#orig');
+ob.onpointerdown = e => { e.preventDefault(); showOrig(true); };
+['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => ob.addEventListener(ev, () => holding && showOrig(false)));
+ob.oncontextmenu = e => e.preventDefault();
+
+const ov = $('#ov'), NS = 'http://www.w3.org/2000/svg';
+function drawOverlay() {
+  ov.innerHTML = '';
+  const sec = document.querySelector('.sec[data-k="lighting"]');
+  if (!S.lighting.on || !sec || !sec.classList.contains('open') || !cv.width) return;
+  const [W, H] = curDims(), sw = parseFloat(cv.style.width) || W, sh = parseFloat(cv.style.height) || H, kx = sw / W, ky = sh / H, L = S.lighting;
+  const P = (fx, fy) => [fx * W * kx, fy * H * ky];
+  const [lx, ly] = P(L.x, L.y), [tx, ty] = P(L.tx, L.ty);
+  const mk = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); ov.append(e); return e; };
+  mk('line', { x1: lx, y1: ly, x2: tx, y2: ty, stroke: '#ffd54a', 'stroke-width': 2, 'stroke-dasharray': '5 4' });
+  const t = mk('circle', { cx: tx, cy: ty, r: 11, fill: 'rgba(0,0,0,.25)', stroke: '#ffd54a', 'stroke-width': 3, class: 'h' });
+  const l = mk('circle', { cx: lx, cy: ly, r: 11, fill: '#ffd54a', stroke: '#000', 'stroke-width': 2, class: 'h' });
+  drag(l, 'x', 'y'); drag(t, 'tx', 'ty');
+  for (const r of lightRows) r._sync && r._sync();
+}
+function drag(node, kx, ky) {
+  node.addEventListener('pointerdown', e => {
+    e.preventDefault(); node.setPointerCapture(e.pointerId);
+    const mv = ev => { const r = cv.getBoundingClientRect(); S.lighting[kx] = (ev.clientX - r.left) / r.width; S.lighting[ky] = (ev.clientY - r.top) / r.height; changed(); };
+    const up = () => { node.removeEventListener('pointermove', mv); node.removeEventListener('pointerup', up); node.removeEventListener('pointercancel', up); drawOverlay(); };
+    node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
+  });
+}
+
+/* ---------- 导出 ---------- */
+let blobUrl = null;
+$('#exp').onclick = () => {
+  if (!lastOut) return;
+  const c = document.createElement('canvas'); c.width = lastOut.w; c.height = lastOut.h; c.getContext('2d').putImageData(new ImageData(lastOut.u8, lastOut.w, lastOut.h), 0, 0);
+  c.toBlob(b => {
+    if (blobUrl) URL.revokeObjectURL(blobUrl);
+    blobUrl = URL.createObjectURL(b);
+    $('#mimg').src = blobUrl; $('#mdl').href = blobUrl;
+    const file = new File([b], 'ps-fx.png', { type: 'image/png' });
+    const sh = $('#msh'); sh.hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+    sh.onclick = () => navigator.share({ files: [file] }).catch(() => { });
+    $('#modal').classList.add('on');
+  }, 'image/png');
+};
+$('#mcl').onclick = () => $('#modal').classList.remove('on');
+$('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').classList.remove('on'); };
+function toast(t) { $('#stat').textContent = t; }
+
+buildAll();
+setSource(sampleImage());
+})();

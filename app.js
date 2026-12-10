@@ -14,6 +14,7 @@ const GRAD_PRESETS = {
 function defaults() {
   return {
     v: 1, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
+    px: { sizes: [60, 55, 50, 45, 40], custom: '', shape: 'sq', trim: true, margin: 0 },
     global: { angle: 104, alt: 32 },
     filterOrder: ['lighting', 'surface', 'motion'],
     lighting: { on: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
@@ -274,7 +275,7 @@ function buildCfg() {
   return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null };
 }
 let worker = null, reqId = 0, busy = false, pending = false;
-try { worker = new Worker('worker.js?v=1'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=2'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
 let t0 = 0;
 function run() {
   if (!src) return;
@@ -376,10 +377,87 @@ $('#exp').onclick = () => {
     const file = new File([b], 'ps-fx.png', { type: 'image/png' });
     const sh = $('#msh'); sh.hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
     sh.onclick = () => navigator.share({ files: [file] }).catch(() => { });
-    $('#modal').classList.add('on');
+    $('#modal').classList.add('on'); runPx();
   }, 'image/png');
 };
 $('#mcl').onclick = () => $('#modal').classList.remove('on');
+
+/* ---------- 按像素导出：面积平均缩小（预乘 alpha），PNG 无损 ---------- */
+const PX_PRESET = [60, 55, 50, 45, 40];
+function areaResize(u8, w, h, bx, by, bw, bh, W2, H2) {
+  // 把源图 [bx,by,bw,bh] 区域按精确覆盖面积平均到 W2×H2
+  const out = new Uint8ClampedArray(W2 * H2 * 4), sx = bw / W2, sy = bh / H2;
+  for (let Y = 0; Y < H2; Y++) {
+    const y0 = by + Y * sy, y1 = y0 + sy;
+    for (let X = 0; X < W2; X++) {
+      const x0 = bx + X * sx, x1 = x0 + sx;
+      let r = 0, g = 0, b = 0, a = 0, area = 0;
+      for (let yy = Math.floor(y0); yy < Math.ceil(y1); yy++) {
+        const wy = Math.min(y1, yy + 1) - Math.max(y0, yy); if (wy <= 0) continue;
+        for (let xx = Math.floor(x0); xx < Math.ceil(x1); xx++) {
+          const wx = Math.min(x1, xx + 1) - Math.max(x0, xx); if (wx <= 0) continue;
+          const wgt = wx * wy; area += wgt;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const i = (yy * w + xx) * 4, al = u8[i + 3] / 255;
+          r += u8[i] * al * wgt; g += u8[i + 1] * al * wgt; b += u8[i + 2] * al * wgt; a += al * wgt;
+        }
+      }
+      const o = (Y * W2 + X) * 4;
+      if (a > 0) { out[o] = Math.round(r / a); out[o + 1] = Math.round(g / a); out[o + 2] = Math.round(b / a); }
+      out[o + 3] = Math.round(a / area * 255);
+    }
+  }
+  return out;
+}
+function trimBox(o, thr) {
+  let x0 = o.w, y0 = o.h, x1 = -1, y1 = -1;
+  for (let y = 0; y < o.h; y++) for (let x = 0; x < o.w; x++) if (o.u8[(y * o.w + x) * 4 + 3] > thr) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return x1 < 0 ? null : [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
+}
+function pxSizes() {
+  const extra = (S.px.custom || '').split(/[^0-9]+/).map(Number).filter(n => n >= 4 && n <= 2048);
+  return [...new Set([...S.px.sizes, ...extra])].sort((a, b) => b - a);
+}
+function buildPxUI() {
+  const box = $('#pxSizes'); box.innerHTML = '';
+  for (const n of PX_PRESET) {
+    const c = el('input', { type: 'checkbox' }); c.checked = S.px.sizes.includes(n);
+    c.onchange = () => { S.px.sizes = PX_PRESET.filter(k => k === n ? c.checked : S.px.sizes.includes(k)); save(); };
+    box.append(el('label', null, c, String(n)));
+  }
+  $('#pxCustom').value = S.px.custom; $('#pxCustom').oninput = e => { S.px.custom = e.target.value; save(); };
+  $('#pxShape').value = S.px.shape; $('#pxShape').onchange = e => { S.px.shape = e.target.value; save(); };
+  $('#pxTrim').checked = S.px.trim; $('#pxTrim').onchange = e => { S.px.trim = e.target.checked; save(); };
+  $('#pxMargin').value = S.px.margin; $('#pxMargin').onchange = e => { S.px.margin = Math.max(0, Math.min(20, +e.target.value | 0)); save(); };
+}
+let pxUrls = [];
+function runPx() {
+  if (!lastOut) return;
+  pxUrls.forEach(u => URL.revokeObjectURL(u)); pxUrls = [];
+  const o = lastOut, out = $('#pxOut'); out.innerHTML = '';
+  const box = S.px.trim ? (trimBox(o, 10) || [0, 0, o.w, o.h]) : [0, 0, o.w, o.h];
+  const links = [];
+  for (const N of pxSizes()) {
+    const m = Math.min(S.px.margin, Math.floor((N - 1) / 2)), inner = N - 2 * m;
+    const k = inner / Math.max(box[2], box[3]);
+    const dw = Math.max(1, Math.round(box[2] * k)), dh = Math.max(1, Math.round(box[3] * k));
+    // 目标区域按 dw×dh 取整后反推源区域，保证缩放比例横竖一致、居中
+    const sw = dw / k, sh = dh / k, sx = box[0] + (box[2] - sw) / 2, sy = box[1] + (box[3] - sh) / 2;
+    const px = areaResize(o.u8, o.w, o.h, sx, sy, sw, sh, dw, dh);
+    const CW = S.px.shape === 'sq' ? N : dw + 2 * m, CH = S.px.shape === 'sq' ? N : dh + 2 * m;
+    const c = document.createElement('canvas'); c.width = CW; c.height = CH;
+    c.getContext('2d').putImageData(new ImageData(px, dw, dh), Math.floor((CW - dw) / 2), Math.floor((CH - dh) / 2));
+    const fig = el('figure'), img = el('img'), a = el('a', { download: `ps-fx_${CW}x${CH}.png` }, '下载');
+    img.style.width = CW * 2 + 'px'; img.style.height = CH * 2 + 'px'; img.style.imageRendering = 'pixelated';
+    fig.append(img, el('span', null, `${CW}×${CH}`), a); out.append(fig);
+    c.toBlob(b => { const u = URL.createObjectURL(b); pxUrls.push(u); img.src = u; a.href = u; }, 'image/png');
+    links.push(a);
+  }
+  $('#pxAll').hidden = links.length < 2;
+  $('#pxAll').onclick = () => links.forEach((a, i) => setTimeout(() => a.click(), i * 300));
+}
+$('#pxGo').onclick = runPx;
+buildPxUI();
 $('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').classList.remove('on'); };
 function toast(t) { $('#stat').textContent = t; }
 

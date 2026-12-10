@@ -22,7 +22,22 @@ button:active{filter:brightness(1.2)}
 #ov{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
 #ov .h{pointer-events:auto;cursor:grab;touch-action:none}
 #view.lasso{touch-action:none;cursor:crosshair}
-#view.lasso #ov .h{pointer-events:none}
+#view.move{touch-action:none;cursor:move}
+#view.lasso #ov .h,#view.move #ov .h{pointer-events:none}
+#bar button:disabled,.lbtns button:disabled,.fact button:disabled{opacity:.4}
+#layers{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:8px 0;padding:8px}
+#layers h3{margin:0 0 6px;font-size:14px;display:flex;align-items:center;gap:8px}
+#layers h3 small{font-weight:400;color:var(--dim);font-size:12px}
+.llist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.lrow{display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);cursor:pointer}
+.lrow.cur{border-color:var(--acc);background:#2d3a52}
+.lrow canvas{width:40px;height:40px;flex:none;border:1px solid var(--line);background-color:#bbb;background-image:linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%),linear-gradient(45deg,#888 25%,transparent 25%,transparent 75%,#888 75%);background-size:8px 8px;background-position:0 0,4px 4px;image-rendering:pixelated}
+.lrow .ln{flex:1}
+.lrow .fx{font-size:11px;color:#ffd54a;border:1px solid #6b5a1e;border-radius:4px;padding:0 5px}
+.lbtns,.fact{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.fact button.pri{flex:1}
+.gnote{font-size:12px;color:var(--dim);margin:14px 4px 0;line-height:1.5}
+.gnote b{color:var(--txt)}
 #ov .ants{animation:ants .6s linear infinite}
 @keyframes ants{to{stroke-dashoffset:-8}}
 #lbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 10px 6px;font-size:13px;color:var(--dim)}
@@ -30,6 +45,9 @@ button:active{filter:brightness(1.2)}
 #lbar input[type=number]{width:52px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px}
 #lbar button:disabled{opacity:.4}
 #lhint{flex-basis:100%;font-size:12px}
+#lhint:empty{display:none}
+#bar button,#lbar button{padding:5px 9px}
+#stage.hasbar #view{height:34vh}
 #bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;font-size:13px;color:var(--dim)}
 #bar select,#bar input[type=color]{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px}
 #stat{margin-left:auto;font-variant-numeric:tabular-nums}
@@ -100,8 +118,9 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
   <div id="stage">
     <div id="view" class="chk"><div id="wrap"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div id="bar">
+      <button id="undo" title="撤销 Ctrl+Z">↶ 撤销</button><button id="redo" title="重做 Ctrl+Shift+Z">↷</button>
+      <button id="lasso">套索</button><button id="move" title="移动当前图层">移动</button>
       <button id="orig">按住看原图</button>
-      <button id="lasso">套索选区</button>
       尺寸 <select id="insz"></select>
       缩放 <select id="zoom"><option value="fit">适应</option><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select>
       背景 <select id="bgm"><option value="none">透明</option><option value="color">纯色图层</option></select>
@@ -109,10 +128,13 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
       <span id="stat"></span>
     </div>
     <div id="lbar" hidden>
-      <button id="lundo">撤销点</button><button id="lclose">闭合</button><button id="lclear">清除选区</button>
+      <button id="lundo">撤销点</button><button id="lclose">闭合</button><button id="lclear">取消选择</button>
       <label><input type="checkbox" id="linv"> 反选</label>
       <label>羽化 <input type="number" id="lfe" min="0" max="50" step="1" inputmode="numeric"> px</label>
       <span id="lhint"></span>
+      <div id="selops" style="display:flex;flex-wrap:wrap;gap:6px">
+        <button id="opCopy" title="Ctrl+J">拷贝到新图层</button><button id="opCut" title="Shift+Ctrl+J">剪切到新图层</button><button id="opDel" title="Delete">删除选区内容</button>
+      </div>
     </div>
   </div>
   <div id="ctl"></div>
@@ -132,7 +154,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
     <div id="pxOut"></div>
   </div>
 </div>
-<script src="engine.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="engine.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

@@ -236,7 +236,9 @@ function layerStyle(img, fx, bg) {
   const { w, h, d } = img, n = w * h, alpha = plane(w, h), c = new Float32Array(n * 3);
   for (let i = 0; i < n; i++) { alpha[i] = d[i * 4 + 3]; c[i * 3] = d[i * 4]; c[i * 3 + 1] = d[i * 4 + 1]; c[i * 3 + 2] = d[i * 4 + 2]; }
   const dst = { c: new Float32Array(n * 3), a: plane(w, h) };
-  if (bg) for (let i = 0; i < n; i++) { dst.c[i * 3] = bg[0]; dst.c[i * 3 + 1] = bg[1]; dst.c[i * 3 + 2] = bg[2]; dst.a[i] = 1; }
+  // bg：null = 透明；[r,g,b] = 纯色底；{w,h,d} = 下面已合成好的图层（效果的混合模式作用在它上面，同 PS）
+  if (bg && bg.d) for (let i = 0; i < n; i++) { dst.c[i * 3] = bg.d[i * 4]; dst.c[i * 3 + 1] = bg.d[i * 4 + 1]; dst.c[i * 3 + 2] = bg.d[i * 4 + 2]; dst.a[i] = bg.d[i * 4 + 3]; }
+  else if (bg) for (let i = 0; i < n; i++) { dst.c[i * 3] = bg[0]; dst.c[i * 3 + 1] = bg[1]; dst.c[i * 3 + 2] = bg[2]; dst.a[i] = 1; }
   const gl = fx.global || { angle: 120, alt: 30 };
   const ang = e => e.useGlobal ? gl.angle : e.angle;
 
@@ -436,6 +438,35 @@ function mixSel(a, b, m, q8) {
   return { w: a.w, h: a.h, d };
 }
 const FX_KEYS = ['dropShadow', 'outerGlow', 'gradOverlay', 'innerShadow', 'bevel'];
+function applyFilter(img, f) {
+  if (f.type === 'lighting') return lighting(img, f);
+  if (f.type === 'surface') return surfaceBlur(img, Math.max(1, f.radius | 0), Math.max(2, f.threshold | 0));
+  if (f.type === 'motion') return motionBlur(img, f.angle, f.dist);
+  return img;
+}
+function shiftImg(img, dx, dy) {
+  const { w, h } = img, d = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) { const sy = y - dy; if (sy < 0 || sy >= h) continue;
+    for (let x = 0; x < w; x++) { const sx = x - dx; if (sx < 0 || sx >= w) continue; const i = (y * w + x) * 4, j = (sy * w + sx) * 4; d[i] = img.d[j]; d[i + 1] = img.d[j + 1]; d[i + 2] = img.d[j + 2]; d[i + 3] = img.d[j + 3]; } }
+  return { w, h, d };
+}
+/* 多图层合成（同 PS）：从下往上，每层带自己的图层样式叠到下面已合成的结果上。
+   cfg = { w, h, bg:[r,g,b]|null, global:{angle,alt}, selMask, layers:[{img, fx, visible, dx, dy, preview:滤镜|null}] }
+   preview = 正在预览的滤镜（只作用于该层；有 selMask 时只在选区内） */
+function compose(cfg) {
+  let acc = null;
+  if (cfg.bg) { const d = new Float32Array(cfg.w * cfg.h * 4); for (let i = 0; i < cfg.w * cfg.h; i++) { d[i * 4] = cfg.bg[0]; d[i * 4 + 1] = cfg.bg[1]; d[i * 4 + 2] = cfg.bg[2]; d[i * 4 + 3] = 1; } acc = { w: cfg.w, h: cfg.h, d }; }
+  for (const L of cfg.layers) {
+    if (!L.visible) continue;
+    let im = L.img;
+    if (L.dx || L.dy) im = shiftImg(im, L.dx | 0, L.dy | 0);
+    if (L.preview) { const nx = applyFilter(im, L.preview); im = cfg.selMask ? mixSel(im, nx, cfg.selMask, true) : nx; }
+    const fx = Object.assign({}, L.fx || {}, { global: cfg.global });
+    const anyFx = FX_KEYS.some(k => fx[k] && fx[k].on);
+    acc = anyFx || acc ? layerStyle(im, fx, acc) : im;
+  }
+  return acc || { w: cfg.w, h: cfg.h, d: new Float32Array(cfg.w * cfg.h * 4) };
+}
 function render(img, cfg) {
   let cur = img;
   if (cfg.pad > 0) cur = padImage(cur, cfg.pad | 0);
@@ -468,6 +499,6 @@ function padImage(img, P) {
 function fromRGBA8(w, h, u8) { const d = new Float32Array(w * h * 4); for (let i = 0; i < d.length; i++) d[i] = u8[i] / 255; return { w, h, d }; }
 function toRGBA8(img) { const u = new Uint8ClampedArray(img.d.length); for (let i = 0; i < u.length; i++) u[i] = Math.round(img.d[i] * 255); return u; }
 
-const api = { render, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
+const api = { render, compose, applyFilter, shiftImg, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PSFX = api;
 })(typeof self !== 'undefined' ? self : this);

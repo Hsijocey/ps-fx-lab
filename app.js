@@ -1,4 +1,11 @@
-﻿/* 界面：参数面板 → worker 里跑 engine.js → 画到 canvas */
+﻿/* 界面：照 PS 的机制
+   - 文档 = 若干图层（像素）。打开图片 = 一个图层，不带任何效果。
+   - 滤镜（光照效果 / 表面模糊 / 动感模糊）直接改当前图层的像素；开关只是预览，按「应用」才写进去；
+     有选区时只改选区内；可以反复按，每次叠一层（= PS 的 Ctrl+F 再次应用）。
+   - 图层样式跟着图层走（不改像素）；想只给一部分加：选区 → 拷贝到新图层 → 给新图层加；
+     「栅格化图层样式」把效果烤进像素，之后可以再加一次。
+   - 撤销 / 重做；向下合并；移动工具。
+   计算在 worker 里跑 engine.js 的 compose。 */
 (function () {
 'use strict';
 const $ = s => document.querySelector(s);
@@ -10,34 +17,75 @@ const GRAD_PRESETS = {
   wt: { name: '白 → 透明', colorStops: [{ l: 0, c: '#ffffff' }, { l: 100, c: '#ffffff' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 0 }] },
   metal: { name: '金属条纹', colorStops: [{ l: 0, c: '#333333' }, { l: 32, c: '#dedbdb' }, { l: 63, c: '#333333' }, { l: 80, c: '#eeeeee' }, { l: 100, c: '#7e7c7c' }], alphaStops: [{ l: 0, o: 100 }, { l: 100, o: 100 }] },
 };
-// 默认值 = 截图里的斜面参数 + 112 个 PSD 里最常见的设置
+const FX_KEYS = ['bevel', 'innerShadow', 'gradOverlay', 'outerGlow', 'dropShadow'];
+const FLT_KEYS = ['lighting', 'surface', 'motion'];
+const deep = o => JSON.parse(JSON.stringify(o));
+// 图层样式的参数 = 截图里的斜面 + 112 个 PSD 里最常见的设置；新图层一律「不开」
+function fxDefaults() {
+  return {
+    bevel: { on: false, tech: 'SfBL', depth: 126, dir: 'up', size: 0, soften: 0, angle: 104, alt: 32, useGlobal: true,
+      hlMode: 'linearLight', hlColor: '#ffffff', hlOpacity: 61, shMode: 'Mltp', shColor: '#000000', shOpacity: 45 },
+    innerShadow: { on: false, mode: 'Mltp', color: '#000000', opacity: 35, angle: -58, useGlobal: false, dist: 3, choke: 0, size: 7 },
+    gradOverlay: { on: false, mode: 'Mltp', opacity: 26, angle: 101, scale: 93, align: true, reverse: false, smooth: 100,
+      colorStops: GRAD_PRESETS.bt.colorStops.map(s => ({ ...s })), alphaStops: GRAD_PRESETS.bt.alphaStops.map(s => ({ ...s })) },
+    outerGlow: { on: false, mode: 'Mltp', color: '#000000', opacity: 92, spread: 0, size: 7, range: 50 },
+    dropShadow: { on: false, mode: 'Mltp', color: '#000000', opacity: 58, angle: 120, useGlobal: false, dist: 1, spread: 35, size: 1, knockout: true },
+  };
+}
 function defaults() {
   return {
-    v: 1, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
+    v: 2, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
     px: { sizes: [60, 55, 50, 45, 40], custom: '', shape: 'sq', trim: true, margin: 0 },
     inp: { size: 'orig', trim: true, shape: 'sq' },
     sel: { pts: [], closed: false, invert: false, feather: 0 },
     global: { angle: 104, alt: 32 },
-    filterOrder: ['lighting', 'surface', 'motion'],
-    lighting: { on: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
-      exposure: 15, gloss: 58, metallic: 100, ambience: 64, ambColor: '#ffffff', texture: 'r', height: 10, whiteHigh: true },
-    surface: { on: false, radius: 5, threshold: 15 },
-    motion: { on: false, angle: 0, dist: 10 },
-    bevel: { on: true, tech: 'SfBL', depth: 126, dir: 'up', size: 0, soften: 0, angle: 104, alt: 32, useGlobal: true,
-      hlMode: 'linearLight', hlColor: '#ffffff', hlOpacity: 61, shMode: 'Mltp', shColor: '#000000', shOpacity: 45 },
-    innerShadow: { on: true, mode: 'Mltp', color: '#000000', opacity: 35, angle: -58, useGlobal: false, dist: 3, choke: 0, size: 7 },
-    gradOverlay: { on: true, mode: 'Mltp', opacity: 26, angle: 101, scale: 93, align: true, reverse: false, smooth: 100,
-      colorStops: GRAD_PRESETS.bt.colorStops.map(s => ({ ...s })), alphaStops: GRAD_PRESETS.bt.alphaStops.map(s => ({ ...s })) },
-    outerGlow: { on: true, mode: 'Mltp', color: '#000000', opacity: 92, spread: 0, size: 7, range: 50 },
-    dropShadow: { on: true, mode: 'Mltp', color: '#000000', opacity: 58, angle: 120, useGlobal: false, dist: 1, spread: 35, size: 1, knockout: true },
+    flt: {
+      lighting: { prev: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
+        exposure: 15, gloss: 58, metallic: 100, ambience: 64, ambColor: '#ffffff', texture: 'r', height: 10, whiteHigh: true },
+      surface: { prev: false, radius: 5, threshold: 15 },
+      motion: { prev: false, angle: 0, dist: 10 },
+    },
+    fxp: fxDefaults(),   // 每个图层样式「上次调的参数」，新图层沿用（但不开）
   };
 }
 let S = defaults();
-try { const s = JSON.parse(localStorage.getItem('psfx_v1')); if (s && s.v === 1) S = Object.assign(defaults(), s); } catch (e) { }
-const EFFECT_KEYS = ['lighting', 'surface', 'motion', 'bevel', 'innerShadow', 'gradOverlay', 'outerGlow', 'dropShadow'];
-function fixSel() { for (const k of EFFECT_KEYS) if (S[k].sel === undefined) S[k].sel = true; }
-fixSel();
+try {
+  const s = JSON.parse(localStorage.getItem('psfx_v1'));
+  if (s && s.v === 2) S = Object.assign(defaults(), s);
+  else if (s && s.v === 1) {   // 旧版：只沿用参数，效果一律不开
+    for (const k of ['zoom', 'bgMode', 'bgColor', 'px', 'inp', 'global']) if (s[k] !== undefined) S[k] = s[k];
+    for (const k of FX_KEYS) if (s[k]) { const { on, sel, ...r } = s[k]; Object.assign(S.fxp[k], r, { on: false }); }
+    for (const k of FLT_KEYS) if (s[k]) { const { on, sel, ...r } = s[k]; Object.assign(S.flt[k], r); }
+  }
+} catch (e) { }
+for (const k of FLT_KEYS) S.flt[k].prev = false;
+S.pad = S.pad | 0;
 const save = () => { try { localStorage.setItem('psfx_v1', JSON.stringify(S)); } catch (e) { } };
+
+/* ---------- 文档：图层 + 历史 ---------- */
+const D = { w: 0, h: 0, layers: [], cur: 0, hist: [], fut: [] };
+let verSeq = 0, idSeq = 0, nameSeq = 0, styleClip = null, lastFilter = null;
+const curL = () => D.layers[D.cur];
+const anyOn = fx => FX_KEYS.some(k => fx[k].on);
+function newFx() { const f = deep(S.fxp); for (const k of FX_KEYS) f[k].on = false; return f; }
+function mkLayer(name, u8, fx) { return { id: ++idSeq, name: name || '图层 ' + (++nameSeq), u8, ver: ++verSeq, fx: fx || newFx(), visible: true }; }
+function setPx(L, u8) { L.u8 = u8; L.ver = ++verSeq; }
+function snap(label) { return { label, pad: S.pad, cur: D.cur, w: D.w, h: D.h, layers: D.layers.map(l => ({ ...l, fx: deep(l.fx) })) }; }
+function pushHist(label, key) {
+  const top = D.hist[D.hist.length - 1], now = Date.now();
+  if (key && top && top.key === key && now - top.t < 1500) { top.t = now; return; }
+  const s = snap(label); s.key = key; s.t = now;
+  D.hist.push(s); if (D.hist.length > 40) D.hist.shift(); D.fut = []; syncHist();
+}
+function restore(s) { S.pad = s.pad; D.w = s.w; D.h = s.h; D.cur = s.cur; D.layers = s.layers.map(l => ({ ...l, fx: deep(l.fx) })); }
+function undo() { if (!D.hist.length) return; const s = D.hist.pop(); D.fut.push(snap(s.label)); restore(s); toast('撤销：' + s.label); afterDocChange(); }
+function redo() { if (!D.fut.length) return; const s = D.fut.pop(); D.hist.push(snap(s.label)); restore(s); toast('重做：' + s.label); afterDocChange(); }
+function syncHist() {
+  $('#undo').disabled = !D.hist.length; $('#redo').disabled = !D.fut.length;
+  $('#undo').title = D.hist.length ? '撤销：' + D.hist[D.hist.length - 1].label + '（Ctrl+Z）' : '没有可撤销的';
+}
+function afterDocChange() { syncHist(); buildAll(); syncLbar(); changed(true); }
+$('#undo').onclick = undo; $('#redo').onclick = redo;
 
 /* ---------- 面板定义 ---------- */
 const R = (k, label, min, max, step = 1, unit = '') => ({ t: 'range', k, label, min, max, step, unit });
@@ -48,7 +96,7 @@ const G = label => ({ t: 'grp', label });
 const ANG = (label = '角度') => ({ t: 'angle', label });
 const ALT = () => ({ t: 'alt', label: '高度' });
 const SECTIONS = [
-  { key: 'lighting', title: '光照效果', tag: '滤镜', filter: true, fields: [
+  { key: 'lighting', title: '光照效果', filter: true, fields: [
     G('聚光灯（在预览图上拖 ● 灯 和 ◎ 照射点）'), { t: 'light' },
     COL('color', '颜色'), R('intensity', '强度', 0, 4, 0.01, '×'), R('focus', '聚光', 0.5, 20, 0.01),
     G('属性'), R('exposure', '曝光度', -100, 100), R('gloss', '光泽', -100, 100), R('metallic', '金属质感', -100, 100),
@@ -56,8 +104,8 @@ const SECTIONS = [
     G('纹理（高度图）'), SEL('texture', '纹理', [['none', '无'], ['r', '红'], ['g', '绿'], ['b', '蓝'], ['a', '透明度']]),
     R('height', '高度', 0, 100), CHK('whiteHigh', '白色部分凸起'),
   ], note: '强度、聚光是 PS 文件里存的内部数值（强度 0.68 / 聚光 2.28 是你的 PSD 里最常见的）。灯高 z 以图片像素计。' },
-  { key: 'surface', title: '表面模糊', tag: '滤镜', filter: true, fields: [R('radius', '半径', 1, 100, 1, 'px'), R('threshold', '阈值', 2, 255, 1, '色阶')] },
-  { key: 'motion', title: '动感模糊', tag: '滤镜', filter: true, fields: [R('angle', '角度', -90, 90, 1, '°'), R('dist', '距离', 1, 300, 1, 'px')] },
+  { key: 'surface', title: '表面模糊', filter: true, fields: [R('radius', '半径', 1, 100, 1, 'px'), R('threshold', '阈值', 2, 255, 1, '色阶')] },
+  { key: 'motion', title: '动感模糊', filter: true, fields: [R('angle', '角度', -90, 90, 1, '°'), R('dist', '距离', 1, 300, 1, 'px')] },
   { key: 'bevel', title: '斜面和浮雕', tag: '图层样式', fields: [
     G('结构'), SEL('style', '样式', [['InrB', '内斜面']]), SEL('tech', '方法', [['SfBL', '平滑'], ['PrBL', '雕刻清晰']]),
     R('depth', '深度', 1, 1000, 1, '%'), SEL('dir', '方向', [['up', '上'], ['down', '下']]), R('size', '大小', 0, 100, 1, 'px'), R('soften', '软化', 0, 16, 1, 'px'),
@@ -80,9 +128,9 @@ const SECTIONS = [
     ANG(), CHK('useGlobal', '使用全局光'), R('dist', '距离', 0, 100, 1, 'px'), R('spread', '扩展', 0, 100, 1, '%'), R('size', '大小', 0, 100, 1, 'px'),
     CHK('knockout', '图层挖空投影')] },
   { key: 'global', title: '全局光', tag: '', always: true, fields: [R('angle', '角度', -180, 180, 1, '°'), R('alt', '高度', 0, 90, 1, '°')] },
-  { key: 'canvas', title: '画布', tag: '', always: true, fields: [{ t: 'canvas' }] },
+  { key: 'canvas', title: '画布 / 导入', tag: '', always: true, fields: [{ t: 'canvas' }] },
 ];
-const openSet = new Set(JSON.parse(localStorage.getItem('psfx_open') || '["bevel"]'));
+const openSet = new Set(JSON.parse(localStorage.getItem('psfx_open') || '[]'));
 
 /* ---------- 生成控件 ---------- */
 const ctl = $('#ctl');
@@ -92,38 +140,56 @@ function rangeRow(label, get, set, min, max, step, unit) {
   rg.value = nb.value = get();
   rg.oninput = () => { nb.value = rg.value; set(+rg.value); };
   nb.onchange = () => { const v = +nb.value; if (!isFinite(v)) return; rg.value = v; set(v); };
-  const r = el('div', { class: 'row' }, el('label', null, label + (unit ? `` : '')), rg, nb);
+  const r = el('div', { class: 'row' }, el('label', null, label), rg, nb);
   r._sync = () => { rg.value = nb.value = get(); };
   return r;
 }
+function secState(sec) {
+  if (sec.key === 'global') return S.global;
+  if (sec.key === 'canvas') return S;
+  if (sec.filter) return S.flt[sec.key];
+  return curL().fx[sec.key];
+}
 function buildSection(sec) {
-  const st = sec.key === 'global' ? S.global : sec.key === 'canvas' ? S : S[sec.key];
+  const st = secState(sec);
   const box = el('div', { class: 'sec' + (openSet.has(sec.key) ? ' open' : ''), 'data-k': sec.key });
   const hd = el('div', { class: 'hd' });
   if (!sec.always) {
     const sw = el('label', { class: 'sw' }, el('input', { type: 'checkbox' }), el('span'));
-    sw.firstChild.checked = !!st.on;
+    sw.firstChild.checked = sec.filter ? !!st.prev : !!st.on;
     sw.onclick = e => e.stopPropagation();
-    sw.firstChild.onchange = () => { st.on = sw.firstChild.checked; changed(); };
+    sw.firstChild.onchange = () => {
+      const v = sw.firstChild.checked;
+      if (sec.filter) {   // 滤镜：开关 = 预览（同 PS 滤镜对话框里的预览），一次只预览一个
+        for (const f of FLT_KEYS) S.flt[f].prev = false; st.prev = v; syncSwitches();
+        if (v) { box.classList.add('open'); openSet.add(sec.key); }
+      } else { pushHist((v ? '添加' : '关闭') + sec.title); st.on = v; refreshLayers(); }
+      changed();
+    };
     hd.append(sw);
   }
   hd.append(el('span', { class: 't' }, sec.title));
-  if (sec.tag) hd.append(el('span', { class: 'tag' }, sec.tag));
-  if (sec.filter) {
-    const up = el('button', { title: '上移' }, '↑'), dn = el('button', { title: '下移' }, '↓');
-    const mv = d => e => { e.stopPropagation(); const o = S.filterOrder, i = o.indexOf(sec.key), j = i + d; if (j < 0 || j >= o.length) return; [o[i], o[j]] = [o[j], o[i]]; buildAll(); changed(); };
-    up.onclick = mv(-1); dn.onclick = mv(1);
-    hd.append(el('span', { class: 'ord' }, up, dn));
-  }
+  hd.append(el('span', { class: 'tag' }, sec.filter ? '预览' : sec.tag || ''));
   hd.append(el('span', { class: 'ar' }, '▶'));
   hd.onclick = () => { box.classList.toggle('open'); if (box.classList.contains('open')) openSet.add(sec.key); else openSet.delete(sec.key); localStorage.setItem('psfx_open', JSON.stringify([...openSet])); drawOverlay(); };
   const bd = el('div', { class: 'bd' });
-  const fields = sec.always ? sec.fields : [CHK('sel', '仅在选区内（画了套索选区才生效）'), ...sec.fields];
-  for (const f of fields) bd.append(buildField(f, st, sec));
+  for (const f of sec.fields) bd.append(buildField(f, st, sec));
+  if (sec.filter) bd.append(filterActions(sec));
   if (sec.note) bd.append(el('p', { class: 'note' }, sec.note));
   box.append(hd, bd);
   return box;
 }
+function syncSwitches() {
+  for (const k of FLT_KEYS) { const c = document.querySelector(`.sec[data-k="${k}"] .sw input`); if (c) c.checked = S.flt[k].prev; }
+}
+function filterActions(sec) {
+  const hasSel = !!selMask();
+  const ap = el('button', { class: 'pri', onclick: () => applyFilterOp(sec.key) }, hasSel ? '应用到选区' : '应用到整个图层');
+  ap.dataset.apply = sec.key;
+  return el('div', null, el('div', { class: 'fact' }, ap),
+    el('p', { class: 'note' }, '开关只是预览；按「应用」才改当前图层的像素。可以连按，每按一次再叠一次（= PS 的 Ctrl+F）。有选区时只改选区内。'));
+}
+function syncApplyLabels() { const t = selMask() ? '应用到选区' : '应用到整个图层'; document.querySelectorAll('[data-apply]').forEach(b => b.textContent = t); }
 function buildField(f, st, sec) {
   if (f.t === 'grp') return el('div', { class: 'grp' }, f.label);
   if (f.t === 'range') return rangeRow(f.label, () => st[f.k], v => { st[f.k] = v; changed(); }, f.min, f.max, f.step, f.unit);
@@ -157,14 +223,13 @@ function syncAngles() { document.querySelectorAll('.angrow').forEach(r => r._syn
 
 function buildLight(st) {
   const box = el('div');
-  const dims = () => curDims();
-  const pxRow = (label, k, axis) => rangeRow(label, () => Math.round(st[k] * dims()[axis]),
-    v => { st[k] = v / dims()[axis]; changed(); drawOverlay(); }, -2 * 1000, 3 * 1000, 1, 'px');
+  const pxRow = (label, k, axis) => rangeRow(label, () => Math.round(st[k] * curDims()[axis]),
+    v => { st[k] = v / curDims()[axis]; changed(); }, -2 * 1000, 3 * 1000, 1, 'px');
   const rows = [pxRow('灯 x', 'x', 0), pxRow('灯 y', 'y', 1), pxRow('灯高 z', 'zf', 1), pxRow('照射点 x', 'tx', 0), pxRow('照射点 y', 'ty', 1)];
-  const [W0, H0] = dims();
-  rows.forEach((r, i) => { const [rg, nb] = r.querySelectorAll('input'), D = i === 0 || i === 3 ? W0 : H0; rg.min = nb.min = -D; rg.max = nb.max = 2 * D; });
+  const [W0, H0] = curDims();
+  rows.forEach((r, i) => { const [rg, nb] = r.querySelectorAll('input'), Dm = i === 0 || i === 3 ? W0 : H0; rg.min = nb.min = -Dm; rg.max = nb.max = 2 * Dm; });
   box.append(...rows);
-  box._rows = rows; lightRows = rows;
+  lightRows = rows;
   return box;
 }
 let lightRows = [];
@@ -216,32 +281,74 @@ let gradPaint = null;
 
 function buildCanvas() {
   const box = el('div');
+  box.append(el('div', { class: 'grp' }, '画布'));
+  box.append(rangeRow('扩边', () => S.pad, v => setPad(Math.max(0, Math.min(64, Math.round(v)))), 0, 64, 1, 'px'));
+  box.append(el('p', { class: 'note' }, '= PS 的「画布大小」四边各加 N 像素。效果会被裁在画布内；图标贴边时先加一点扩边，投影/外发光就不会被切掉。'));
   box.append(el('div', { class: 'grp' }, '导入尺寸（预览栏「尺寸」选 60/55/50/45/40/自定义时）'));
-  const tr = el('input', { type: 'checkbox' }); tr.checked = S.inp.trim; tr.onchange = () => { S.inp.trim = tr.checked; save(); deriveSrc(); };
+  const tr = el('input', { type: 'checkbox' }); tr.checked = S.inp.trim; tr.onchange = () => { S.inp.trim = tr.checked; save(); if (S.inp.size !== 'orig') reimport(); };
   box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' }, tr, el('span', null, '先裁掉透明边'))));
   const sp = el('select'); [['sq', '正方形 N×N（居中）'], ['long', '保持比例（长边 = N）']].forEach(([v, n]) => sp.append(el('option', { value: v }, n)));
-  sp.value = S.inp.shape; sp.onchange = () => { S.inp.shape = sp.value; save(); deriveSrc(); };
+  sp.value = S.inp.shape; sp.onchange = () => { S.inp.shape = sp.value; save(); if (S.inp.size !== 'orig') reimport(); };
   box.append(el('div', { class: 'row' }, el('label', null, '形状'), sp));
-  box.append(el('p', { class: 'note' }, '导入时先用面积平均无损缩小，再在这个尺寸上算滤镜和图层样式（像素参数按缩小后的图算，跟在 PS 里直接做小图标一样）。原图保留，随时可切回。'));
-  box.append(el('div', { class: 'grp' }, '画布'));
-  box.append(rangeRow('扩边', () => S.pad, v => { S.pad = Math.max(0, Math.round(v)); changed(); drawOverlay(); }, 0, 64, 1, 'px'));
-  box.append(el('p', { class: 'note' }, 'PS 会把效果裁在画布内；图标贴边时加一点扩边，投影/外发光就不会被切掉。'));
+  box.append(el('p', { class: 'note' }, '导入时先用面积平均无损缩小，再在这个尺寸上做（跟在 PS 里直接做小图标一样）。换尺寸 = 重新打开图片，之前的图层和修改会清掉。'));
   box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' },
-    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); fixSel(); buildInSize(); deriveSrc(); } } }, '全部恢复默认'))));
+    el('button', { onclick: () => { if (confirm('所有参数恢复默认，并重新打开图片？')) { const keep = { zoom: S.zoom, px: S.px, inp: S.inp }; S = Object.assign(defaults(), keep); save(); buildInSize(); deriveSrc(); } } }, '全部恢复默认'))));
   return box;
 }
+
+/* ---------- 图层面板 ---------- */
+function thumb(L) {
+  const c = el('canvas'), T = 40; c.width = T; c.height = T;
+  if (!D.w) return c;
+  const t = document.createElement('canvas'); t.width = D.w; t.height = D.h; t.getContext('2d').putImageData(new ImageData(L.u8, D.w, D.h), 0, 0);
+  const k = Math.min(T / D.w, T / D.h), g = c.getContext('2d'); g.imageSmoothingEnabled = true;
+  g.drawImage(t, (T - D.w * k) / 2, (T - D.h * k) / 2, D.w * k, D.h * k);
+  return c;
+}
+function buildLayers() {
+  const box = el('div', { id: 'layers' });
+  box.append(el('h3', null, '图层', el('small', null, '点一行 = 选为当前图层；滤镜和图层样式都作用在当前图层')));
+  const list = el('div', { class: 'llist' });
+  for (let i = D.layers.length - 1; i >= 0; i--) {
+    const L = D.layers[i];
+    const eye = el('input', { type: 'checkbox', title: '显示 / 隐藏' }); eye.checked = L.visible;
+    eye.onclick = e => e.stopPropagation(); eye.onchange = () => { L.visible = eye.checked; changed(); };
+    const n = FX_KEYS.filter(k => L.fx[k].on).length;
+    const row = el('div', { class: 'lrow' + (i === D.cur ? ' cur' : '') }, eye, thumb(L), el('span', { class: 'ln' }, L.name), n ? el('span', { class: 'fx' }, 'fx ' + n) : null);
+    row.onclick = () => { if (D.cur === i) return; D.cur = i; buildAll(); changed(); };
+    list.append(row);
+  }
+  const L = curL(), B = (t, f, dis, title) => { const b = el('button', { onclick: f, title: title || '' }, t); b.disabled = !!dis; return b; };
+  box.append(list, el('div', { class: 'lbtns' },
+    B('复制图层', () => opCopy(true), false, 'Ctrl+J（没选区时）'),
+    B('删除图层', opDeleteLayer, D.layers.length < 2),
+    B('上移', () => opMoveLayer(1), D.cur >= D.layers.length - 1),
+    B('下移', () => opMoveLayer(-1), D.cur <= 0),
+    B('向下合并', opMergeDown, D.cur <= 0, 'Ctrl+E'),
+    B('栅格化图层样式', opRasterize, !anyOn(L.fx), '把图层样式烤进像素，之后可以再加一次'),
+    B('拷贝图层样式', () => { styleClip = deep(L.fx); buildAll(); toast('已拷贝图层样式'); }, !anyOn(L.fx)),
+    B('粘贴图层样式', () => { pushHist('粘贴图层样式'); L.fx = deep(styleClip); buildAll(); changed(); }, !styleClip),
+    B('清除图层样式', () => { pushHist('清除图层样式'); for (const k of FX_KEYS) L.fx[k].on = false; buildAll(); changed(); }, !anyOn(L.fx))));
+  return box;
+}
+function refreshLayers() { const o = $('#layers'); if (o) o.replaceWith(buildLayers()); }
+
 function buildAll() {
   ctl.innerHTML = '';
-  const order = [...S.filterOrder, 'bevel', 'innerShadow', 'gradOverlay', 'outerGlow', 'dropShadow', 'global', 'canvas'];
-  ctl.append(el('p', { class: 'note', style: 'margin:4px 4px 0' }, '计算顺序：滤镜（按下面顺序，可调）→ 图层样式（同 PS：投影 / 外发光在下，渐变叠加 → 内阴影 → 斜面在上）。'));
-  for (const k of order) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
+  if (!D.layers.length) return;
+  ctl.append(buildLayers());
+  ctl.append(el('p', { class: 'gnote' }, el('b', null, '滤镜'), ' — 直接改当前图层「' + curL().name + '」的像素（同 PS 的滤镜菜单）。'));
+  for (const k of FLT_KEYS) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
+  ctl.append(el('p', { class: 'gnote' }, el('b', null, '图层样式'), ' — 挂在当前图层「' + curL().name + '」上，不改像素，跟着图层形状走。只想给一部分加：先「套索」选区 →「拷贝到新图层」→ 给新图层加。叠加计算顺序同 PS：投影 / 外发光在下，渐变叠加 → 内阴影 → 斜面在上。'));
+  for (const k of FX_KEYS) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
+  for (const k of ['global', 'canvas']) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
 }
 
-/* ---------- 图像 ---------- */
-let src = null; // {w,h,u8}
+/* ---------- 图像 / 导入 ---------- */
+let src = null, orig = null; // {w,h,u8}
 const cv = $('#cv'), cx = cv.getContext('2d');
 let lastOut = null;
-function curDims() { const p = S.pad | 0; return src ? [src.w + 2 * p, src.h + 2 * p] : [160, 160]; }
+function curDims() { return D.w ? [D.w, D.h] : src ? [src.w + 2 * S.pad, src.h + 2 * S.pad] : [160, 160]; }
 function sampleImage() {
   const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
   g.fillStyle = '#7d848c'; g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.fill();
@@ -258,18 +365,25 @@ function setSource(canvasOrImg) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
   g.drawImage(canvasOrImg, 0, 0, w, h);
   orig = { w, h, u8: g.getImageData(0, 0, w, h).data };
-  if (k < 1) toast(`图片较大，已缩到 ${w}×${h}`);
   deriveSrc();
+  if (k < 1) toast(`图片较大，已缩到 ${w}×${h}`);
 }
-/* 导入尺寸：原图，或无损缩到 60/55/50/45/40/自定义 后再算效果 */
-let orig = null;
+// 打开 = 新文档：一个图层，不带任何效果
 function deriveSrc() {
   if (!orig) return;
   const N = +S.inp.size;
   src = S.inp.size === 'orig' || !(N >= 4) ? orig : fitTo(orig, N, S.inp.trim, S.inp.shape, 0);
   $('#insz').title = `原图 ${orig.w}×${orig.h}`;
-  buildAll(); changed(true);
+  const p = S.pad | 0;
+  D.w = src.w + 2 * p; D.h = src.h + 2 * p;
+  D.layers = []; nameSeq = 0;
+  D.layers.push(mkLayer(null, reframe(new Uint8ClampedArray(src.u8), src.w, src.h, p)));
+  D.cur = 0; D.hist = []; D.fut = [];
+  S.sel.pts = []; S.sel.closed = false; moveOff = [0, 0];
+  for (const k of FLT_KEYS) S.flt[k].prev = false;
+  syncHist(); syncLbar(); setTool(null); buildAll(); changed(true);
 }
+function reimport() { if (D.hist.length && !confirm('换导入尺寸 = 重新打开图片，当前的图层和修改会清掉。继续？')) { buildInSize(); return false; } deriveSrc(); return true; }
 function buildInSize() {
   const s = $('#insz'); s.innerHTML = '';
   const opts = [['orig', '原图'], ...[60, 55, 50, 45, 40].map(n => [String(n), n + ' px'])];
@@ -281,7 +395,9 @@ function buildInSize() {
 $('#insz').onchange = e => {
   let v = e.target.value;
   if (v === 'c') { const n = parseInt(prompt('导入尺寸（像素，4–2048）', '64'), 10); if (!(n >= 4 && n <= 2048)) { buildInSize(); return; } v = String(n); }
-  S.inp.size = v; save(); buildInSize(); deriveSrc();
+  const old = S.inp.size; S.inp.size = v;
+  if (!reimport()) { S.inp.size = old; buildInSize(); return; }
+  save(); buildInSize();
 };
 $('#file').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
@@ -289,48 +405,87 @@ $('#file').onchange = e => {
   im.onload = () => { setSource(im); URL.revokeObjectURL(url); };
   im.src = url; e.target.value = '';
 };
+// 四边各加 d（d<0 = 裁掉）
+function reframe(u8, w, h, d) {
+  if (!d) return u8;
+  const W = w + 2 * d, H = h + 2 * d, o = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) { const sy = y - d; if (sy < 0 || sy >= h) continue;
+    const x0 = Math.max(0, d), x1 = Math.min(W, w + d);
+    o.set(u8.subarray((sy * w + x0 - d) * 4, (sy * w + x1 - d) * 4), (y * W + x0) * 4); }
+  return o;
+}
+function setPad(v) {
+  const d = v - S.pad; if (!d || !D.layers.length) return;
+  pushHist('画布扩边', 'pad');
+  for (const L of D.layers) setPx(L, reframe(L.u8, D.w, D.h, d));
+  D.w += 2 * d; D.h += 2 * d; S.pad = v; save();
+  refreshLayers(); changed();   // 不 buildAll：正在拖的滑块不能被换掉
+}
 
 /* ---------- 渲染 ---------- */
 const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
-function buildCfg() {
-  const [W, H] = curDims(), L = S.lighting;
-  const filters = S.filterOrder.map(k => {
-    if (k === 'lighting') return { type: 'lighting', on: L.on, sel: L.sel, lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
-      exposure: L.exposure, gloss: L.gloss, metallic: L.metallic, ambience: L.ambience, ambColor: hex(L.ambColor), texture: L.texture, height: L.height, whiteHigh: L.whiteHigh };
-    if (k === 'surface') return { type: 'surface', on: S.surface.on, sel: S.surface.sel, radius: S.surface.radius, threshold: S.surface.threshold };
-    return { type: 'motion', on: S.motion.on, sel: S.motion.sel, angle: S.motion.angle, dist: S.motion.dist };
-  });
+function fltCfg(k) {
+  const [W, H] = curDims(), L = S.flt.lighting;
+  if (k === 'lighting') return { type: 'lighting', lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
+    exposure: L.exposure, gloss: L.gloss, metallic: L.metallic, ambience: L.ambience, ambColor: hex(L.ambColor), texture: L.texture, height: L.height, whiteHigh: L.whiteHigh };
+  if (k === 'surface') return { type: 'surface', radius: S.flt.surface.radius, threshold: S.flt.surface.threshold };
+  return { type: 'motion', angle: S.flt.motion.angle, dist: S.flt.motion.dist };
+}
+function styleCfg(f) {
   const c = o => Object.assign({}, o, { color: o.color && hex(o.color) });
-  const fx = {
-    global: S.global,
-    dropShadow: c(S.dropShadow), outerGlow: c(S.outerGlow), innerShadow: c(S.innerShadow),
-    gradOverlay: Object.assign({}, S.gradOverlay, { colorStops: S.gradOverlay.colorStops.map(s => ({ l: s.l / 100, c: hex(s.c) })), alphaStops: S.gradOverlay.alphaStops.map(s => ({ l: s.l / 100, o: s.o })) }),
-    bevel: Object.assign({}, S.bevel, { hlColor: hex(S.bevel.hlColor), shColor: hex(S.bevel.shColor) }),
+  return {
+    dropShadow: c(f.dropShadow), outerGlow: c(f.outerGlow), innerShadow: c(f.innerShadow),
+    gradOverlay: Object.assign({}, f.gradOverlay, { colorStops: f.gradOverlay.colorStops.map(s => ({ l: s.l / 100, c: hex(s.c) })), alphaStops: f.gradOverlay.alphaStops.map(s => ({ l: s.l / 100, o: s.o })) }),
+    bevel: Object.assign({}, f.bevel, { hlColor: hex(f.bevel.hlColor), shColor: hex(f.bevel.shColor) }),
   };
-  return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null, selMask: selMask() };
+}
+const previewKey = () => FLT_KEYS.find(k => S.flt[k].prev) || null;
+let moveOff = [0, 0];
+function buildCfg() {
+  const pk = previewKey(), pv = pk ? fltCfg(pk) : null;
+  return {
+    w: D.w, h: D.h, bg: S.bgMode === 'color' ? hex(S.bgColor) : null, global: S.global, selMask: pk ? selMask() : null,
+    layers: D.layers.map((L, i) => ({ id: L.id, ver: L.ver, visible: L.visible, fx: styleCfg(L.fx),
+      dx: i === D.cur ? moveOff[0] : 0, dy: i === D.cur ? moveOff[1] : 0, preview: i === D.cur ? pv : null })),
+  };
 }
 let worker = null, reqId = 0, busy = false, pending = false;
-try { worker = new Worker('worker.js?v=5'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
+const wver = new Map();   // worker 里缓存的各图层版本
+try { worker = new Worker('worker.js?v=6'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
+const lcache = new Map();
+function localCompose(cfg) {
+  for (const L of cfg.layers) {
+    const dl = D.layers.find(x => x.id === L.id); let c = lcache.get(L.id);
+    if (!c || c.ver !== L.ver) { c = { ver: L.ver, img: PSFX.fromRGBA8(D.w, D.h, dl.u8) }; lcache.set(L.id, c); }
+    L.img = c.img;
+  }
+  return PSFX.compose(cfg);
+}
 let t0 = 0;
 function run() {
-  if (!src) return;
+  if (!D.layers.length) return;
   if (busy) { pending = true; return; }
   busy = true; pending = false; t0 = performance.now();
   const cfg = buildCfg(), id = ++reqId;
   $('#stat').textContent = '计算中…';
-  if (worker) { const buf = src.u8.slice().buffer; worker.postMessage({ id, w: src.w, h: src.h, buf, cfg }, [buf]); }
-  else setTimeout(() => {
-    try { const out = PSFX.render(PSFX.fromRGBA8(src.w, src.h, src.u8), cfg); const u8 = PSFX.toRGBA8(out); onResult({ data: { id, w: out.w, h: out.h, buf: u8.buffer, ms: performance.now() - t0 } }); }
+  if (worker) {
+    const tr = [];
+    for (const L of cfg.layers) if (wver.get(L.id) !== L.ver) { const dl = D.layers.find(x => x.id === L.id), b = dl.u8.slice().buffer; L.buf = b; tr.push(b); wver.set(L.id, L.ver); }
+    for (const k of [...wver.keys()]) if (!cfg.layers.some(L => L.id === k)) wver.delete(k);
+    worker.postMessage({ id, w: D.w, h: D.h, cfg }, tr);
+  } else setTimeout(() => {
+    try { const out = localCompose(cfg); const u8 = PSFX.toRGBA8(out); onResult({ data: { id, w: out.w, h: out.h, buf: u8.buffer, ms: performance.now() - t0 } }); }
     catch (err) { onResult({ data: { id, error: String(err) } }); }
   }, 0);
 }
 function onResult(e) {
   const m = e.data; busy = false;
-  if (m.error) { $('#stat').textContent = '出错：' + m.error.split('\n')[0]; console.error(m.error); }
+  if (m.resync) { wver.clear(); pending = true; }
+  else if (m.error) { $('#stat').textContent = '出错：' + m.error.split('\n')[0]; console.error(m.error); }
   else {
     lastOut = { w: m.w, h: m.h, u8: new Uint8ClampedArray(m.buf) };
     if (!holding) paintImage(lastOut);
-    $('#stat').textContent = `${m.w}×${m.h} · ${Math.round(m.ms)} ms`;
+    $('#stat').textContent = `${m.w}×${m.h} · ${D.layers.length} 层 · ${Math.round(m.ms)} ms`;
   }
   if (pending) run();
 }
@@ -340,10 +495,97 @@ function paintImage(o) {
 }
 let deb = null;
 function changed(now) {
+  const L = curL();   // 当前图层的样式参数记作「上次用的」，新图层沿用
+  if (L) for (const k of FX_KEYS) { const { on, ...r } = L.fx[k]; S.fxp[k] = Object.assign(deep(r), { on: false }); }
   save(); if (gradPaint) gradPaint();
   clearTimeout(deb); deb = setTimeout(run, now ? 0 : 60);
   drawOverlay();
 }
+
+/* ---------- 破坏性操作（主线程，同 PS：都进历史记录） ---------- */
+const F = L => PSFX.fromRGBA8(D.w, D.h, L.u8), U = img => PSFX.toRGBA8(img);
+const fxFull = L => Object.assign(styleCfg(L.fx), { global: S.global });
+const TITLES = Object.fromEntries(SECTIONS.map(s => [s.key, s.title]));
+function busyOp(msg, fn) { toast(msg); setTimeout(() => { try { fn(); } catch (err) { console.error(err); toast('出错：' + err); } }, 20); }
+function applyFilterOp(k) {
+  const L = curL(); if (!L) return;
+  if (!L.visible) { toast('当前图层是隐藏的，先打开它'); return; }
+  busyOp('正在应用' + TITLES[k] + '…', () => {
+    const m = selMask(), img = F(L), nx = PSFX.applyFilter(img, fltCfg(k));
+    pushHist(TITLES[k] + (m ? '（选区）' : ''));
+    setPx(L, U(m ? PSFX.mixSel(img, nx, m, true) : nx));
+    lastFilter = k; for (const f of FLT_KEYS) S.flt[f].prev = false;
+    buildAll(); changed(true); toast('已应用' + TITLES[k]);
+  });
+}
+function alphaMul(u8, m, inv) {
+  const o = new Uint8ClampedArray(u8);
+  for (let i = 0; i < m.length; i++) o[i * 4 + 3] = Math.round(u8[i * 4 + 3] * (inv ? 1 - m[i] : m[i]));
+  return o;
+}
+// 拷贝到新图层（Ctrl+J）：有选区 = 只拷选区内的像素（不带样式）；没选区 = 复制整个图层（带样式）
+function opCopy(wholeLayer) {
+  const L = curL(), m = wholeLayer ? null : selMask();
+  if (!wholeLayer && !m) { toast('先用套索画一个选区'); return; }
+  pushHist(m ? '通过拷贝的图层' : '复制图层');
+  const N = m ? mkLayer(null, alphaMul(L.u8, m)) : mkLayer(L.name + ' 拷贝', L.u8, deep(L.fx));
+  D.layers.splice(D.cur + 1, 0, N); D.cur++;
+  if (m) { S.sel.pts = []; S.sel.closed = false; syncLbar(); setTool(null); }
+  buildAll(); changed(true); toast(m ? '已把选区拷贝到新图层「' + N.name + '」，现在可以给它加图层样式 / 滤镜' : '已复制图层');
+}
+function opCut() {
+  const L = curL(), m = selMask(); if (!m) { toast('先用套索画一个选区'); return; }
+  pushHist('通过剪切的图层');
+  const N = mkLayer(null, alphaMul(L.u8, m)); setPx(L, alphaMul(L.u8, m, true));
+  D.layers.splice(D.cur + 1, 0, N); D.cur++;
+  S.sel.pts = []; S.sel.closed = false; syncLbar(); setTool(null);
+  buildAll(); changed(true); toast('已剪切到新图层「' + N.name + '」');
+}
+function opDelSel() {
+  const L = curL(), m = selMask(); if (!m) { toast('先用套索画一个选区'); return; }
+  pushHist('删除选区内容'); setPx(L, alphaMul(L.u8, m, true)); refreshLayers(); changed(true);
+}
+function opDeleteLayer() {
+  if (D.layers.length < 2) return;
+  pushHist('删除图层'); D.layers.splice(D.cur, 1); D.cur = Math.min(D.cur, D.layers.length - 1); buildAll(); changed(true);
+}
+function opMoveLayer(d) {
+  const j = D.cur + d; if (j < 0 || j >= D.layers.length) return;
+  pushHist(d > 0 ? '图层上移' : '图层下移'); [D.layers[D.cur], D.layers[j]] = [D.layers[j], D.layers[D.cur]]; D.cur = j; buildAll(); changed(true);
+}
+function opRasterize() {
+  const L = curL(); if (!anyOn(L.fx)) return;
+  busyOp('正在栅格化…', () => {
+    pushHist('栅格化图层样式');
+    setPx(L, U(PSFX.layerStyle(F(L), fxFull(L), null))); for (const k of FX_KEYS) L.fx[k].on = false;
+    buildAll(); changed(true); toast('图层样式已烤进像素，可以再加一次');
+  });
+}
+// 向下合并（Ctrl+E）：两层的样式都烤进去，上层的效果混合模式作用在下层上
+function opMergeDown() {
+  if (D.cur <= 0) return;
+  busyOp('正在合并…', () => {
+    const L = curL(), B = D.layers[D.cur - 1];
+    let b = null;
+    if (B.visible) { b = F(B); if (anyOn(B.fx)) b = PSFX.layerStyle(b, fxFull(B), null); }
+    let out = b;
+    if (L.visible) out = anyOn(L.fx) || b ? PSFX.layerStyle(F(L), fxFull(L), b) : F(L);
+    pushHist('向下合并');
+    setPx(B, out ? U(out) : new Uint8ClampedArray(D.w * D.h * 4)); B.fx = newFx(); B.visible = true;
+    D.layers.splice(D.cur, 1); D.cur--;
+    buildAll(); changed(true);
+  });
+}
+function shiftU8(u8, w, h, dx, dy) {
+  const o = new Uint8ClampedArray(u8.length);
+  for (let y = 0; y < h; y++) { const sy = y - dy; if (sy < 0 || sy >= h) continue;
+    const x0 = Math.max(0, dx), x1 = Math.min(w, w + dx); if (x1 <= x0) continue;
+    o.set(u8.subarray((sy * w + x0 - dx) * 4, (sy * w + x1 - dx) * 4), (y * w + x0) * 4); }
+  return o;
+}
+$('#opCopy').onclick = () => opCopy(false);
+$('#opCut').onclick = opCut;
+$('#opDel').onclick = opDelSel;
 
 /* ---------- 预览：缩放、原图、背景、灯的把手 ---------- */
 const view = $('#view'), wrap = $('#wrap');
@@ -366,9 +608,7 @@ applyBg();
 let holding = false;
 const showOrig = on => {
   holding = on;
-  if (on && src) { const p = S.pad | 0, W = src.w + 2 * p, H = src.h + 2 * p, u = new Uint8ClampedArray(W * H * 4);
-    for (let y = 0; y < src.h; y++) u.set(src.u8.subarray(y * src.w * 4, (y + 1) * src.w * 4), ((y + p) * W + p) * 4);
-    paintImage({ w: W, h: H, u8: u }); }
+  if (on && src) { const p = S.pad | 0; paintImage({ w: src.w + 2 * p, h: src.h + 2 * p, u8: reframe(src.u8, src.w, src.h, p) }); }
   else if (lastOut) paintImage(lastOut);
 };
 const ob = $('#orig');
@@ -381,8 +621,8 @@ function drawOverlay() {
   ov.innerHTML = '';
   drawSelection();
   const sec = document.querySelector('.sec[data-k="lighting"]');
-  if (!S.lighting.on || !sec || !sec.classList.contains('open') || !cv.width) return;
-  const [W, H] = curDims(), sw = parseFloat(cv.style.width) || W, sh = parseFloat(cv.style.height) || H, kx = sw / W, ky = sh / H, L = S.lighting;
+  if (!S.flt.lighting.prev || !sec || !sec.classList.contains('open') || !cv.width) return;
+  const [W, H] = curDims(), [kx, ky] = svgK(), L = S.flt.lighting;
   const P = (fx, fy) => [fx * W * kx, fy * H * ky];
   const [lx, ly] = P(L.x, L.y), [tx, ty] = P(L.tx, L.ty);
   const mk = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); ov.append(e); return e; };
@@ -395,15 +635,15 @@ function drawOverlay() {
 function drag(node, kx, ky) {
   node.addEventListener('pointerdown', e => {
     e.preventDefault(); node.setPointerCapture(e.pointerId);
-    const mv = ev => { const r = cv.getBoundingClientRect(); S.lighting[kx] = (ev.clientX - r.left) / r.width; S.lighting[ky] = (ev.clientY - r.top) / r.height; changed(); };
+    const mv = ev => { const r = cv.getBoundingClientRect(); S.flt.lighting[kx] = (ev.clientX - r.left) / r.width; S.flt.lighting[ky] = (ev.clientY - r.top) / r.height; changed(); };
     const up = () => { node.removeEventListener('pointermove', mv); node.removeEventListener('pointerup', up); node.removeEventListener('pointercancel', up); drawOverlay(); };
     node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
   });
 }
 
-/* ---------- 多边形套索选区：点一下加一个点，按住拖 = 自由线，点回起点或「闭合」结束 ----------
-   点存成相对导入图（src）的 0..1 坐标，换导入尺寸 / 扩边后位置不变 */
-let lassoOn = false;
+/* ---------- 工具：套索（点一下加一个点，按住拖 = 自由线，点回起点或「闭合」结束）/ 移动 ----------
+   选区点存成相对导入图（src）的 0..1 坐标 + 扩边偏移 */
+let tool = null;
 const svgK = () => { const [W, H] = curDims(); return [(parseFloat(cv.style.width) || W) / W, (parseFloat(cv.style.height) || H) / H]; };
 const toSvg = ([fx, fy]) => { const p = S.pad | 0, [kx, ky] = svgK(); return [(fx * src.w + p) * kx, (fy * src.h + p) * ky]; };
 function drawSelection() {
@@ -413,52 +653,74 @@ function drawSelection() {
   if (sel.closed && sel.invert) mk('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: 'none', stroke: '#fff', 'stroke-width': 1, 'stroke-dasharray': '4 4', class: 'ants' });
   mk('path', { d, fill: 'none', stroke: '#fff', 'stroke-width': 1.5 });
   mk('path', { d, fill: 'none', stroke: '#000', 'stroke-width': 1.5, 'stroke-dasharray': '4 4', class: 'ants' });
-  if (lassoOn && !sel.closed) {
+  if (tool === 'lasso' && !sel.closed)
     pts.forEach((p, i) => mk('circle', { cx: p[0], cy: p[1], r: i ? 3 : 7, fill: i ? '#fff' : 'rgba(255,213,74,.9)', stroke: '#000', 'stroke-width': 1 }));
-  }
 }
-function setLasso(on) {
-  lassoOn = on; view.classList.toggle('lasso', on); $('#lasso').classList.toggle('pri', on);
-  $('#lbar').hidden = !on && !(S.sel.closed && S.sel.pts.length >= 3);
-  drawOverlay();
+const hasSel = () => S.sel.closed && S.sel.pts.length >= 3;
+function setTool(t) {
+  tool = t;
+  view.classList.toggle('lasso', t === 'lasso'); view.classList.toggle('move', t === 'move');
+  $('#lasso').classList.toggle('pri', t === 'lasso'); $('#move').classList.toggle('pri', t === 'move');
+  $('#lbar').hidden = t !== 'lasso' && !hasSel(); $('#stage').classList.toggle('hasbar', !$('#lbar').hidden);
+  syncLbar(); drawOverlay();
 }
 function syncLbar() {
   $('#linv').checked = S.sel.invert; $('#lfe').value = S.sel.feather;
   $('#lclose').disabled = S.sel.closed || S.sel.pts.length < 3; $('#lundo').disabled = !S.sel.pts.length || S.sel.closed;
-  $('#lhint').textContent = lassoOn ? (S.sel.closed ? '已闭合；再点图会重新画' : S.sel.pts.length ? `已 ${S.sel.pts.length} 个点 · 点黄色起点或「闭合」结束` : '在图上点一下加点，按住拖动画自由线') : (S.sel.closed ? '选区生效中' : '');
+  $('#lclear').disabled = !S.sel.pts.length;
+  $('#selops').style.display = hasSel() ? 'flex' : 'none';
+  $('#lhint').textContent = tool === 'lasso' ? (S.sel.closed ? '已闭合；再点图会重新画' : S.sel.pts.length ? `已 ${S.sel.pts.length} 个点 · 点黄色起点或「闭合」结束` : '在图上点一下加点，按住拖动画自由线')
+    : '';
+  syncApplyLabels();
 }
-function closeSel() { if (S.sel.pts.length < 3) return; S.sel.closed = true; save(); setLasso(false); syncLbar(); changed(true); }
-$('#lasso').onclick = () => { setLasso(!lassoOn); syncLbar(); };
+function closeSel() { if (S.sel.pts.length < 3) return; S.sel.closed = true; save(); setTool(null); changed(true); }
+function clearSel() { S.sel.pts = []; S.sel.closed = false; save(); setTool(tool === 'lasso' ? 'lasso' : null); changed(true); }
+$('#lasso').onclick = () => setTool(tool === 'lasso' ? null : 'lasso');
+$('#move').onclick = () => setTool(tool === 'move' ? null : 'move');
 $('#lundo').onclick = () => { S.sel.pts.pop(); save(); syncLbar(); drawOverlay(); };
 $('#lclose').onclick = closeSel;
-$('#lclear').onclick = () => { S.sel.pts = []; S.sel.closed = false; save(); syncLbar(); setLasso(lassoOn); changed(true); };
+$('#lclear').onclick = clearSel;
 $('#linv').onchange = e => { S.sel.invert = e.target.checked; save(); syncLbar(); changed(); };
 $('#lfe').onchange = e => { S.sel.feather = Math.max(0, Math.min(50, +e.target.value || 0)); save(); changed(); };
-(function lassoInput() {
-  let down = false, last = null;
+(function toolInput() {
+  let down = false, last = null, start = null;
   const toImg = e => { const r = cv.getBoundingClientRect(), [W, H] = curDims(), p = S.pad | 0;
     return [((e.clientX - r.left) / r.width * W - p) / src.w, ((e.clientY - r.top) / r.height * H - p) / src.h]; };
   view.addEventListener('pointerdown', e => {
-    if (!lassoOn || !src || e.button > 0) return;
+    if (!tool || !src || e.button > 0) return;
     e.preventDefault(); view.setPointerCapture(e.pointerId);
+    if (tool === 'move') { down = true; start = [e.clientX, e.clientY]; return; }
     if (S.sel.closed) { S.sel.pts = []; S.sel.closed = false; changed(true); }
     const pts = S.sel.pts;
-    if (pts.length >= 3) { const a = toSvg(pts[0]), r = cv.getBoundingClientRect(), [kx] = svgK();
+    if (pts.length >= 3) { const a = toSvg(pts[0]), r = cv.getBoundingClientRect();
       if (Math.hypot(e.clientX - r.left - a[0], e.clientY - r.top - a[1]) < 16) { closeSel(); return; } }
     pts.push(toImg(e)); down = true; last = [e.clientX, e.clientY]; syncLbar(); drawOverlay();
   });
   view.addEventListener('pointermove', e => {
     if (!down) return;
+    if (tool === 'move') {
+      const r = cv.getBoundingClientRect(), k = D.w / r.width;
+      const off = [Math.round((e.clientX - start[0]) * k), Math.round((e.clientY - start[1]) * k)];
+      if (off[0] !== moveOff[0] || off[1] !== moveOff[1]) { moveOff = off; changed(); }
+      return;
+    }
     if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) < 4) return;
     S.sel.pts.push(toImg(e)); last = [e.clientX, e.clientY]; syncLbar(); drawOverlay();
   });
-  const up = () => { if (down) { down = false; save(); } };
+  const up = () => {
+    if (!down) return; down = false;
+    if (tool === 'move') {
+      if (moveOff[0] || moveOff[1]) { const L = curL(); pushHist('移动'); setPx(L, shiftU8(L.u8, D.w, D.h, moveOff[0], moveOff[1])); moveOff = [0, 0]; refreshLayers(); changed(true); }
+      return;
+    }
+    save();
+  };
   view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
 })();
 // 选区遮罩：画布（含扩边）大小的 0..1；羽化 = 3 次盒式模糊（≈ 高斯 σ = 羽化/2）
 function selMask() {
-  const sel = S.sel; if (!src || !sel.closed || sel.pts.length < 3) return null;
-  const [W, H] = curDims(), p = S.pad | 0, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const sel = S.sel; if (!src || !hasSel() || !D.w) return null;
+  const W = D.w, H = D.h, p = S.pad | 0, c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath();
   sel.pts.forEach(([fx, fy], i) => g[i ? 'lineTo' : 'moveTo'](fx * src.w + p, fy * src.h + p)); g.closePath(); g.fill();
   const u = g.getImageData(0, 0, W, H).data, m = new Float32Array(W * H);
@@ -477,7 +739,23 @@ function boxBlur(m, W, H, r, horiz) {
     for (let i = 0; i < n; i++) { m[at(i)] = s / d; s += buf[Math.min(n - 1, i + r + 1)] - buf[Math.max(0, i - r)]; }
   }
 }
-syncLbar(); setLasso(false);
+
+/* ---------- 快捷键（电脑上，同 PS） ---------- */
+document.addEventListener('keydown', e => {
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName) && e.target.type !== 'checkbox' && e.target.type !== 'range') return;
+  const c = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  const go = f => { e.preventDefault(); f(); };
+  if (c && k === 'z') go(e.shiftKey ? redo : undo);
+  else if (c && k === 'y') go(redo);
+  else if (c && k === 'j') go(() => e.shiftKey ? opCut() : opCopy(!hasSel()));
+  else if (c && k === 'e') go(opMergeDown);
+  else if (c && k === 'f') go(() => lastFilter && applyFilterOp(lastFilter));
+  else if (c && k === 'd') go(clearSel);
+  else if (c && e.shiftKey && k === 'i') go(() => { S.sel.invert = !S.sel.invert; save(); syncLbar(); changed(); });
+  else if ((k === 'delete' || k === 'backspace') && hasSel()) go(opDelSel);
+  else if (k === 'enter' && tool === 'lasso') go(closeSel);
+  else if (k === 'escape') go(() => setTool(null));
+});
 
 /* ---------- 导出 ---------- */
 let blobUrl = null;
@@ -583,6 +861,6 @@ $('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').classList.
 function toast(t) { $('#stat').textContent = t; }
 
 buildInSize();
-buildAll();
+syncHist();
 setSource(sampleImage());
 })();

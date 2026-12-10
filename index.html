@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>PS 图层样式 · 光照 复刻台</title>
+<title>PS 图层样式 · 光照 复刻台</title><link rel="icon" href="data:,">
 <style>
 :root{--bg:#1e1f22;--panel:#2a2b2f;--panel2:#323338;--line:#3d3e44;--txt:#e6e6e6;--dim:#9a9ba1;--acc:#3d8bfd;--ok:#46c37b}
 *{box-sizing:border-box}
@@ -21,6 +21,15 @@ button:active{filter:brightness(1.2)}
 #cv{display:block;image-rendering:pixelated;image-rendering:crisp-edges}
 #ov{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
 #ov .h{pointer-events:auto;cursor:grab;touch-action:none}
+#view.lasso{touch-action:none;cursor:crosshair}
+#view.lasso #ov .h{pointer-events:none}
+#ov .ants{animation:ants .6s linear infinite}
+@keyframes ants{to{stroke-dashoffset:-8}}
+#lbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:0 10px 6px;font-size:13px;color:var(--dim)}
+#lbar[hidden]{display:none}
+#lbar input[type=number]{width:52px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px}
+#lbar button:disabled{opacity:.4}
+#lhint{flex-basis:100%;font-size:12px}
 #bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 10px;font-size:13px;color:var(--dim)}
 #bar select,#bar input[type=color]{background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:4px}
 #stat{margin-left:auto;font-variant-numeric:tabular-nums}
@@ -92,11 +101,18 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
     <div id="view" class="chk"><div id="wrap"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div id="bar">
       <button id="orig">按住看原图</button>
+      <button id="lasso">套索选区</button>
       尺寸 <select id="insz"></select>
       缩放 <select id="zoom"><option value="fit">适应</option><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select>
       背景 <select id="bgm"><option value="none">透明</option><option value="color">纯色图层</option></select>
       <input type="color" id="bgc" value="#c8beaa">
       <span id="stat"></span>
+    </div>
+    <div id="lbar" hidden>
+      <button id="lundo">撤销点</button><button id="lclose">闭合</button><button id="lclear">清除选区</button>
+      <label><input type="checkbox" id="linv"> 反选</label>
+      <label>羽化 <input type="number" id="lfe" min="0" max="50" step="1" inputmode="numeric"> px</label>
+      <span id="lhint"></span>
     </div>
   </div>
   <div id="ctl"></div>
@@ -116,7 +132,7 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
     <div id="pxOut"></div>
   </div>
 </div>
-<script src="engine.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="engine.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

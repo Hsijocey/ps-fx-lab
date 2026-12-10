@@ -1,4 +1,4 @@
-﻿importScripts('engine.js?v=3');
+﻿importScripts('engine.js?v=5');
 self.onmessage = e => {
   const { id, w, h, buf, cfg } = e.data;
   try {

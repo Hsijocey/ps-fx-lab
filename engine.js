@@ -424,18 +424,41 @@ function lighting(img, o) {
 }
 
 /* ---------- 总流程：滤镜（按顺序）→ 图层样式 ---------- */
+// 选区：m = 0..1（同画布大小）。按预乘 alpha 在 a（选区外）和 b（选区内）之间插值；q8 = 结果按 8 位取整
+function mixSel(a, b, m, q8) {
+  const n = a.w * a.h, d = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const t = m[i], j = i * 4, aa = a.d[j + 3] * (1 - t), ba = b.d[j + 3] * t, A = aa + ba;
+    for (let k = 0; k < 3; k++) d[j + k] = A > 0 ? (a.d[j + k] * aa + b.d[j + k] * ba) / A : 0;
+    d[j + 3] = A;
+    if (q8) for (let k = 0; k < 4; k++) d[j + k] = Math.round(d[j + k] * 255) / 255;
+  }
+  return { w: a.w, h: a.h, d };
+}
+const FX_KEYS = ['dropShadow', 'outerGlow', 'gradOverlay', 'innerShadow', 'bevel'];
 function render(img, cfg) {
   let cur = img;
   if (cfg.pad > 0) cur = padImage(cur, cfg.pad | 0);
+  const m = cfg.selMask && cfg.selMask.length === cur.w * cur.h ? cfg.selMask : null;
   for (const f of cfg.filters || []) {
     if (!f.on) continue;
-    if (f.type === 'lighting') cur = lighting(cur, f);
-    else if (f.type === 'surface') cur = surfaceBlur(cur, Math.max(1, f.radius | 0), Math.max(2, f.threshold | 0));
-    else if (f.type === 'motion') cur = motionBlur(cur, f.angle, f.dist);
+    let nx;
+    if (f.type === 'lighting') nx = lighting(cur, f);
+    else if (f.type === 'surface') nx = surfaceBlur(cur, Math.max(1, f.radius | 0), Math.max(2, f.threshold | 0));
+    else if (f.type === 'motion') nx = motionBlur(cur, f.angle, f.dist);
+    else continue;
+    cur = m && f.sel ? mixSel(cur, nx, m, true) : nx;
   }
-  const anyFx = ['dropShadow', 'outerGlow', 'gradOverlay', 'innerShadow', 'bevel'].some(k => cfg.fx && cfg.fx[k] && cfg.fx[k].on);
-  if (anyFx || cfg.bg) cur = layerStyle(cur, cfg.fx || {}, cfg.bg);
-  return cur;
+  const fx = cfg.fx || {};
+  const anyFx = FX_KEYS.some(k => fx[k] && fx[k].on);
+  if (!anyFx && !cfg.bg) return cur;
+  const selKeys = m ? FX_KEYS.filter(k => fx[k] && fx[k].on && fx[k].sel) : [];
+  const all = layerStyle(cur, fx, cfg.bg);
+  if (!selKeys.length) return all;
+  // 选区外 = 去掉「仅在选区内」的那些效果；选区内 = 全部效果
+  const fxOut = Object.assign({}, fx); for (const k of selKeys) fxOut[k] = Object.assign({}, fx[k], { on: false });
+  const outside = FX_KEYS.some(k => fxOut[k] && fxOut[k].on) || cfg.bg ? layerStyle(cur, fxOut, cfg.bg) : cur;
+  return mixSel(outside, all, m, false);
 }
 function padImage(img, P) {
   const W = img.w + 2 * P, H = img.h + 2 * P, d = new Float32Array(W * H * 4);
@@ -445,6 +468,6 @@ function padImage(img, P) {
 function fromRGBA8(w, h, u8) { const d = new Float32Array(w * h * 4); for (let i = 0; i < d.length; i++) d[i] = u8[i] / 255; return { w, h, d }; }
 function toRGBA8(img) { const u = new Uint8ClampedArray(img.d.length); for (let i = 0; i < u.length; i++) u[i] = Math.round(img.d[i] * 255); return u; }
 
-const api = { render, layerStyle, motionBlur, surfaceBlur, lighting, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
+const api = { render, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PSFX = api;
 })(typeof self !== 'undefined' ? self : this);

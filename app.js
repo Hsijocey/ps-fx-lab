@@ -16,6 +16,7 @@ function defaults() {
     v: 1, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
     px: { sizes: [60, 55, 50, 45, 40], custom: '', shape: 'sq', trim: true, margin: 0 },
     inp: { size: 'orig', trim: true, shape: 'sq' },
+    sel: { pts: [], closed: false, invert: false, feather: 0 },
     global: { angle: 104, alt: 32 },
     filterOrder: ['lighting', 'surface', 'motion'],
     lighting: { on: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
@@ -33,6 +34,9 @@ function defaults() {
 }
 let S = defaults();
 try { const s = JSON.parse(localStorage.getItem('psfx_v1')); if (s && s.v === 1) S = Object.assign(defaults(), s); } catch (e) { }
+const EFFECT_KEYS = ['lighting', 'surface', 'motion', 'bevel', 'innerShadow', 'gradOverlay', 'outerGlow', 'dropShadow'];
+function fixSel() { for (const k of EFFECT_KEYS) if (S[k].sel === undefined) S[k].sel = true; }
+fixSel();
 const save = () => { try { localStorage.setItem('psfx_v1', JSON.stringify(S)); } catch (e) { } };
 
 /* ---------- 面板定义 ---------- */
@@ -114,7 +118,8 @@ function buildSection(sec) {
   hd.append(el('span', { class: 'ar' }, '▶'));
   hd.onclick = () => { box.classList.toggle('open'); if (box.classList.contains('open')) openSet.add(sec.key); else openSet.delete(sec.key); localStorage.setItem('psfx_open', JSON.stringify([...openSet])); drawOverlay(); };
   const bd = el('div', { class: 'bd' });
-  for (const f of sec.fields) bd.append(buildField(f, st, sec));
+  const fields = sec.always ? sec.fields : [CHK('sel', '仅在选区内（画了套索选区才生效）'), ...sec.fields];
+  for (const f of fields) bd.append(buildField(f, st, sec));
   if (sec.note) bd.append(el('p', { class: 'note' }, sec.note));
   box.append(hd, bd);
   return box;
@@ -222,7 +227,7 @@ function buildCanvas() {
   box.append(rangeRow('扩边', () => S.pad, v => { S.pad = Math.max(0, Math.round(v)); changed(); drawOverlay(); }, 0, 64, 1, 'px'));
   box.append(el('p', { class: 'note' }, 'PS 会把效果裁在画布内；图标贴边时加一点扩边，投影/外发光就不会被切掉。'));
   box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' },
-    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); buildInSize(); deriveSrc(); } } }, '全部恢复默认'))));
+    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); fixSel(); buildInSize(); deriveSrc(); } } }, '全部恢复默认'))));
   return box;
 }
 function buildAll() {
@@ -290,10 +295,10 @@ const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16)
 function buildCfg() {
   const [W, H] = curDims(), L = S.lighting;
   const filters = S.filterOrder.map(k => {
-    if (k === 'lighting') return { type: 'lighting', on: L.on, lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
+    if (k === 'lighting') return { type: 'lighting', on: L.on, sel: L.sel, lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
       exposure: L.exposure, gloss: L.gloss, metallic: L.metallic, ambience: L.ambience, ambColor: hex(L.ambColor), texture: L.texture, height: L.height, whiteHigh: L.whiteHigh };
-    if (k === 'surface') return { type: 'surface', on: S.surface.on, radius: S.surface.radius, threshold: S.surface.threshold };
-    return { type: 'motion', on: S.motion.on, angle: S.motion.angle, dist: S.motion.dist };
+    if (k === 'surface') return { type: 'surface', on: S.surface.on, sel: S.surface.sel, radius: S.surface.radius, threshold: S.surface.threshold };
+    return { type: 'motion', on: S.motion.on, sel: S.motion.sel, angle: S.motion.angle, dist: S.motion.dist };
   });
   const c = o => Object.assign({}, o, { color: o.color && hex(o.color) });
   const fx = {
@@ -302,10 +307,10 @@ function buildCfg() {
     gradOverlay: Object.assign({}, S.gradOverlay, { colorStops: S.gradOverlay.colorStops.map(s => ({ l: s.l / 100, c: hex(s.c) })), alphaStops: S.gradOverlay.alphaStops.map(s => ({ l: s.l / 100, o: s.o })) }),
     bevel: Object.assign({}, S.bevel, { hlColor: hex(S.bevel.hlColor), shColor: hex(S.bevel.shColor) }),
   };
-  return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null };
+  return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null, selMask: selMask() };
 }
 let worker = null, reqId = 0, busy = false, pending = false;
-try { worker = new Worker('worker.js?v=3'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=5'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
 let t0 = 0;
 function run() {
   if (!src) return;
@@ -374,6 +379,7 @@ ob.oncontextmenu = e => e.preventDefault();
 const ov = $('#ov'), NS = 'http://www.w3.org/2000/svg';
 function drawOverlay() {
   ov.innerHTML = '';
+  drawSelection();
   const sec = document.querySelector('.sec[data-k="lighting"]');
   if (!S.lighting.on || !sec || !sec.classList.contains('open') || !cv.width) return;
   const [W, H] = curDims(), sw = parseFloat(cv.style.width) || W, sh = parseFloat(cv.style.height) || H, kx = sw / W, ky = sh / H, L = S.lighting;
@@ -394,6 +400,84 @@ function drag(node, kx, ky) {
     node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
   });
 }
+
+/* ---------- 多边形套索选区：点一下加一个点，按住拖 = 自由线，点回起点或「闭合」结束 ----------
+   点存成相对导入图（src）的 0..1 坐标，换导入尺寸 / 扩边后位置不变 */
+let lassoOn = false;
+const svgK = () => { const [W, H] = curDims(); return [(parseFloat(cv.style.width) || W) / W, (parseFloat(cv.style.height) || H) / H]; };
+const toSvg = ([fx, fy]) => { const p = S.pad | 0, [kx, ky] = svgK(); return [(fx * src.w + p) * kx, (fy * src.h + p) * ky]; };
+function drawSelection() {
+  const sel = S.sel; if (!src || !sel.pts.length) return;
+  const pts = sel.pts.map(toSvg), d = 'M' + pts.map(p => p.join(',')).join('L') + (sel.closed ? 'Z' : '');
+  const mk = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); ov.append(e); return e; };
+  if (sel.closed && sel.invert) mk('rect', { x: 0, y: 0, width: '100%', height: '100%', fill: 'none', stroke: '#fff', 'stroke-width': 1, 'stroke-dasharray': '4 4', class: 'ants' });
+  mk('path', { d, fill: 'none', stroke: '#fff', 'stroke-width': 1.5 });
+  mk('path', { d, fill: 'none', stroke: '#000', 'stroke-width': 1.5, 'stroke-dasharray': '4 4', class: 'ants' });
+  if (lassoOn && !sel.closed) {
+    pts.forEach((p, i) => mk('circle', { cx: p[0], cy: p[1], r: i ? 3 : 7, fill: i ? '#fff' : 'rgba(255,213,74,.9)', stroke: '#000', 'stroke-width': 1 }));
+  }
+}
+function setLasso(on) {
+  lassoOn = on; view.classList.toggle('lasso', on); $('#lasso').classList.toggle('pri', on);
+  $('#lbar').hidden = !on && !(S.sel.closed && S.sel.pts.length >= 3);
+  drawOverlay();
+}
+function syncLbar() {
+  $('#linv').checked = S.sel.invert; $('#lfe').value = S.sel.feather;
+  $('#lclose').disabled = S.sel.closed || S.sel.pts.length < 3; $('#lundo').disabled = !S.sel.pts.length || S.sel.closed;
+  $('#lhint').textContent = lassoOn ? (S.sel.closed ? '已闭合；再点图会重新画' : S.sel.pts.length ? `已 ${S.sel.pts.length} 个点 · 点黄色起点或「闭合」结束` : '在图上点一下加点，按住拖动画自由线') : (S.sel.closed ? '选区生效中' : '');
+}
+function closeSel() { if (S.sel.pts.length < 3) return; S.sel.closed = true; save(); setLasso(false); syncLbar(); changed(true); }
+$('#lasso').onclick = () => { setLasso(!lassoOn); syncLbar(); };
+$('#lundo').onclick = () => { S.sel.pts.pop(); save(); syncLbar(); drawOverlay(); };
+$('#lclose').onclick = closeSel;
+$('#lclear').onclick = () => { S.sel.pts = []; S.sel.closed = false; save(); syncLbar(); setLasso(lassoOn); changed(true); };
+$('#linv').onchange = e => { S.sel.invert = e.target.checked; save(); syncLbar(); changed(); };
+$('#lfe').onchange = e => { S.sel.feather = Math.max(0, Math.min(50, +e.target.value || 0)); save(); changed(); };
+(function lassoInput() {
+  let down = false, last = null;
+  const toImg = e => { const r = cv.getBoundingClientRect(), [W, H] = curDims(), p = S.pad | 0;
+    return [((e.clientX - r.left) / r.width * W - p) / src.w, ((e.clientY - r.top) / r.height * H - p) / src.h]; };
+  view.addEventListener('pointerdown', e => {
+    if (!lassoOn || !src || e.button > 0) return;
+    e.preventDefault(); view.setPointerCapture(e.pointerId);
+    if (S.sel.closed) { S.sel.pts = []; S.sel.closed = false; changed(true); }
+    const pts = S.sel.pts;
+    if (pts.length >= 3) { const a = toSvg(pts[0]), r = cv.getBoundingClientRect(), [kx] = svgK();
+      if (Math.hypot(e.clientX - r.left - a[0], e.clientY - r.top - a[1]) < 16) { closeSel(); return; } }
+    pts.push(toImg(e)); down = true; last = [e.clientX, e.clientY]; syncLbar(); drawOverlay();
+  });
+  view.addEventListener('pointermove', e => {
+    if (!down) return;
+    if (Math.hypot(e.clientX - last[0], e.clientY - last[1]) < 4) return;
+    S.sel.pts.push(toImg(e)); last = [e.clientX, e.clientY]; syncLbar(); drawOverlay();
+  });
+  const up = () => { if (down) { down = false; save(); } };
+  view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+})();
+// 选区遮罩：画布（含扩边）大小的 0..1；羽化 = 3 次盒式模糊（≈ 高斯 σ = 羽化/2）
+function selMask() {
+  const sel = S.sel; if (!src || !sel.closed || sel.pts.length < 3) return null;
+  const [W, H] = curDims(), p = S.pad | 0, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath();
+  sel.pts.forEach(([fx, fy], i) => g[i ? 'lineTo' : 'moveTo'](fx * src.w + p, fy * src.h + p)); g.closePath(); g.fill();
+  const u = g.getImageData(0, 0, W, H).data, m = new Float32Array(W * H);
+  for (let i = 0; i < m.length; i++) m[i] = u[i * 4 + 3] / 255;
+  const f = +sel.feather || 0;
+  if (f > 0) { const r = Math.max(1, Math.round(Math.sqrt(3 * (f / 2) ** 2 + 0.25) - 0.5)); for (let k = 0; k < 3; k++) { boxBlur(m, W, H, r, true); boxBlur(m, W, H, r, false); } }
+  if (sel.invert) for (let i = 0; i < m.length; i++) m[i] = 1 - m[i];
+  return m;
+}
+function boxBlur(m, W, H, r, horiz) {
+  const n = horiz ? W : H, lines = horiz ? H : W, buf = new Float32Array(n), d = 2 * r + 1;
+  for (let l = 0; l < lines; l++) {
+    const at = i => horiz ? l * W + i : i * W + l;
+    for (let i = 0; i < n; i++) buf[i] = m[at(i)];
+    let s = 0; for (let i = -r; i <= r; i++) s += buf[Math.min(n - 1, Math.max(0, i))];
+    for (let i = 0; i < n; i++) { m[at(i)] = s / d; s += buf[Math.min(n - 1, i + r + 1)] - buf[Math.max(0, i - r)]; }
+  }
+}
+syncLbar(); setLasso(false);
 
 /* ---------- 导出 ---------- */
 let blobUrl = null;

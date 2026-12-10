@@ -15,6 +15,7 @@ function defaults() {
   return {
     v: 1, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
     px: { sizes: [60, 55, 50, 45, 40], custom: '', shape: 'sq', trim: true, margin: 0 },
+    inp: { size: 'orig', trim: true, shape: 'sq' },
     global: { angle: 104, alt: 32 },
     filterOrder: ['lighting', 'surface', 'motion'],
     lighting: { on: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
@@ -210,10 +211,18 @@ let gradPaint = null;
 
 function buildCanvas() {
   const box = el('div');
+  box.append(el('div', { class: 'grp' }, '导入尺寸（预览栏「尺寸」选 60/55/50/45/40/自定义时）'));
+  const tr = el('input', { type: 'checkbox' }); tr.checked = S.inp.trim; tr.onchange = () => { S.inp.trim = tr.checked; save(); deriveSrc(); };
+  box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' }, tr, el('span', null, '先裁掉透明边'))));
+  const sp = el('select'); [['sq', '正方形 N×N（居中）'], ['long', '保持比例（长边 = N）']].forEach(([v, n]) => sp.append(el('option', { value: v }, n)));
+  sp.value = S.inp.shape; sp.onchange = () => { S.inp.shape = sp.value; save(); deriveSrc(); };
+  box.append(el('div', { class: 'row' }, el('label', null, '形状'), sp));
+  box.append(el('p', { class: 'note' }, '导入时先用面积平均无损缩小，再在这个尺寸上算滤镜和图层样式（像素参数按缩小后的图算，跟在 PS 里直接做小图标一样）。原图保留，随时可切回。'));
+  box.append(el('div', { class: 'grp' }, '画布'));
   box.append(rangeRow('扩边', () => S.pad, v => { S.pad = Math.max(0, Math.round(v)); changed(); drawOverlay(); }, 0, 64, 1, 'px'));
   box.append(el('p', { class: 'note' }, 'PS 会把效果裁在画布内；图标贴边时加一点扩边，投影/外发光就不会被切掉。'));
   box.append(el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' },
-    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); buildAll(); changed(); } } }, '全部恢复默认'))));
+    el('button', { onclick: () => { if (confirm('所有参数恢复默认？')) { const keep = { zoom: S.zoom }; S = Object.assign(defaults(), keep); buildInSize(); deriveSrc(); } } }, '全部恢复默认'))));
   return box;
 }
 function buildAll() {
@@ -243,11 +252,32 @@ function setSource(canvasOrImg) {
   if (k < 1) { w = Math.round(w * k); h = Math.round(h * k); }
   const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
   g.drawImage(canvasOrImg, 0, 0, w, h);
-  src = { w, h, u8: g.getImageData(0, 0, w, h).data };
-  buildAll();
+  orig = { w, h, u8: g.getImageData(0, 0, w, h).data };
   if (k < 1) toast(`图片较大，已缩到 ${w}×${h}`);
-  changed(true);
+  deriveSrc();
 }
+/* 导入尺寸：原图，或无损缩到 60/55/50/45/40/自定义 后再算效果 */
+let orig = null;
+function deriveSrc() {
+  if (!orig) return;
+  const N = +S.inp.size;
+  src = S.inp.size === 'orig' || !(N >= 4) ? orig : fitTo(orig, N, S.inp.trim, S.inp.shape, 0);
+  $('#insz').title = `原图 ${orig.w}×${orig.h}`;
+  buildAll(); changed(true);
+}
+function buildInSize() {
+  const s = $('#insz'); s.innerHTML = '';
+  const opts = [['orig', '原图'], ...[60, 55, 50, 45, 40].map(n => [String(n), n + ' px'])];
+  if (S.inp.size !== 'orig' && !opts.some(o => o[0] === String(S.inp.size))) opts.push([String(S.inp.size), S.inp.size + ' px']);
+  opts.push(['c', '自定义…']);
+  for (const [v, n] of opts) s.append(el('option', { value: v }, n));
+  s.value = String(S.inp.size);
+}
+$('#insz').onchange = e => {
+  let v = e.target.value;
+  if (v === 'c') { const n = parseInt(prompt('导入尺寸（像素，4–2048）', '64'), 10); if (!(n >= 4 && n <= 2048)) { buildInSize(); return; } v = String(n); }
+  S.inp.size = v; save(); buildInSize(); deriveSrc();
+};
 $('#file').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   const url = URL.createObjectURL(f), im = new Image();
@@ -275,7 +305,7 @@ function buildCfg() {
   return { pad: S.pad | 0, filters, fx, bg: S.bgMode === 'color' ? hex(S.bgColor) : null };
 }
 let worker = null, reqId = 0, busy = false, pending = false;
-try { worker = new Worker('worker.js?v=2'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=3'); worker.onmessage = onResult; worker.onerror = () => { worker = null; }; } catch (e) { worker = null; }
 let t0 = 0;
 function run() {
   if (!src) return;
@@ -414,6 +444,20 @@ function trimBox(o, thr) {
   for (let y = 0; y < o.h; y++) for (let x = 0; x < o.w; x++) if (o.u8[(y * o.w + x) * 4 + 3] > thr) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   return x1 < 0 ? null : [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
 }
+// 把图 o 无损缩到 N：可先裁透明边；sq = N×N 居中，long = 长边 N；margin 在 N 里面
+function fitTo(o, N, trim, shape, margin) {
+  const box = trim ? (trimBox(o, 10) || [0, 0, o.w, o.h]) : [0, 0, o.w, o.h];
+  const m = Math.min(margin | 0, Math.floor((N - 1) / 2)), inner = N - 2 * m;
+  const k = inner / Math.max(box[2], box[3]);
+  const dw = Math.max(1, Math.round(box[2] * k)), dh = Math.max(1, Math.round(box[3] * k));
+  // 目标按 dw×dh 取整后反推源区域，保证横竖比例一致、居中
+  const sw = dw / k, sh = dh / k, sx = box[0] + (box[2] - sw) / 2, sy = box[1] + (box[3] - sh) / 2;
+  const px = areaResize(o.u8, o.w, o.h, sx, sy, sw, sh, dw, dh);
+  const CW = shape === 'sq' ? N : dw + 2 * m, CH = shape === 'sq' ? N : dh + 2 * m;
+  const u8 = new Uint8ClampedArray(CW * CH * 4), ox = Math.floor((CW - dw) / 2), oy = Math.floor((CH - dh) / 2);
+  for (let y = 0; y < dh; y++) u8.set(px.subarray(y * dw * 4, (y + 1) * dw * 4), ((y + oy) * CW + ox) * 4);
+  return { w: CW, h: CH, u8 };
+}
 function pxSizes() {
   const extra = (S.px.custom || '').split(/[^0-9]+/).map(Number).filter(n => n >= 4 && n <= 2048);
   return [...new Set([...S.px.sizes, ...extra])].sort((a, b) => b - a);
@@ -435,18 +479,11 @@ function runPx() {
   if (!lastOut) return;
   pxUrls.forEach(u => URL.revokeObjectURL(u)); pxUrls = [];
   const o = lastOut, out = $('#pxOut'); out.innerHTML = '';
-  const box = S.px.trim ? (trimBox(o, 10) || [0, 0, o.w, o.h]) : [0, 0, o.w, o.h];
   const links = [];
   for (const N of pxSizes()) {
-    const m = Math.min(S.px.margin, Math.floor((N - 1) / 2)), inner = N - 2 * m;
-    const k = inner / Math.max(box[2], box[3]);
-    const dw = Math.max(1, Math.round(box[2] * k)), dh = Math.max(1, Math.round(box[3] * k));
-    // 目标区域按 dw×dh 取整后反推源区域，保证缩放比例横竖一致、居中
-    const sw = dw / k, sh = dh / k, sx = box[0] + (box[2] - sw) / 2, sy = box[1] + (box[3] - sh) / 2;
-    const px = areaResize(o.u8, o.w, o.h, sx, sy, sw, sh, dw, dh);
-    const CW = S.px.shape === 'sq' ? N : dw + 2 * m, CH = S.px.shape === 'sq' ? N : dh + 2 * m;
+    const f = fitTo(o, N, S.px.trim, S.px.shape, S.px.margin), CW = f.w, CH = f.h;
     const c = document.createElement('canvas'); c.width = CW; c.height = CH;
-    c.getContext('2d').putImageData(new ImageData(px, dw, dh), Math.floor((CW - dw) / 2), Math.floor((CH - dh) / 2));
+    c.getContext('2d').putImageData(new ImageData(f.u8, CW, CH), 0, 0);
     const fig = el('figure'), img = el('img'), a = el('a', { download: `ps-fx_${CW}x${CH}.png` }, '下载');
     img.style.width = CW * 2 + 'px'; img.style.height = CH * 2 + 'px'; img.style.imageRendering = 'pixelated';
     fig.append(img, el('span', null, `${CW}×${CH}`), a); out.append(fig);
@@ -461,6 +498,7 @@ buildPxUI();
 $('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').classList.remove('on'); };
 function toast(t) { $('#stat').textContent = t; }
 
+buildInSize();
 buildAll();
 setSource(sampleImage());
 })();

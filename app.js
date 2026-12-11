@@ -44,7 +44,14 @@ function leDefaults() {
 }
 function leMigrate(o) {   // 旧版（一盏聚光、内部数值）→ 新格式
   const n = leDefaults(); if (!o || typeof o !== 'object') return n;
-  if (Array.isArray(o.lights) && o.focus === undefined && o.zf === undefined) return Object.assign(n, o);
+  if (Array.isArray(o.lights) && o.focus === undefined && o.zf === undefined) {
+    // 旧控件能把聚光灯拖到光轴偏离竖直 ≥ 45°（PS 不可能出现，光锥越过地平线）：一次性拉回 40°（PS「默认」预设是 37.8°）
+    for (const L of o.lights) if (L.type === 'spot') {
+      const dx = L.tx - L.x, dy = L.ty - L.y, r = Math.hypot(dx, dy), z = Math.max(1e-4, L.z);
+      if (r > 0 && Math.atan2(r, z) > 44 * Math.PI / 180) { const t = z * Math.tan(40 * Math.PI / 180); L.tx = L.x + dx / r * t; L.ty = L.y + dy / r * t; }
+    }
+    return Object.assign(n, o);
+  }
   const L = n.lights[0];
   if (o.x !== undefined) Object.assign(L, { x: o.x, y: o.y, z: o.zf, tx: o.tx, ty: o.ty });
   if (o.color) L.color = o.color;
@@ -127,7 +134,7 @@ const ALT = () => ({ t: 'alt', label: '高度' });
 const SECTIONS = [
   { key: 'lighting', title: '光照效果', filter: true, fields: [{ t: 'le' }],
     note: '和 PS 2021 的「滤镜 › 渲染 › 光照效果」一样：预设、三种光源（聚光灯/点光/无限光，最多 16 盏）、属性面板的数值和范围都照 PS。' +
-      '打开预览后在图上拖：聚光灯 — 中心圈 = 整盏灯平移，实心点 = 灯的位置（照射点不动），椭圆边上的方块 = 灯远近（光圈大小，椭圆就是光照到的范围）；' +
+      '打开预览后在图上拖（同 PS）：聚光灯 — 外圈 = 光照到的范围（45° 光锥），圈内拖 = 移动，长轴两端的点 = 旋转 + 拉长缩短，短轴两端的点 = 旋转 + 变胖变瘦，内圈的边 = 聚光，中心外的环 = 强度；' +
       '点光 — 中心 = 位置，外圈方块 = 灯高；无限光 — 拖杆头 = 光的方向（越靠中心越接近正上方）。点别的灯的中心可以切换当前光源。' },
   { key: 'surface', title: '表面模糊', filter: true, fields: [R('radius', '半径', 1, 100, 1, 'px'), R('threshold', '阈值', 2, 255, 1, '色阶')] },
   { key: 'motion', title: '动感模糊', filter: true, fields: [R('angle', '角度', -90, 90, 1, '°'), R('dist', '距离', 1, 300, 1, 'px')] },
@@ -557,7 +564,7 @@ function setPad(v) {
 const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 function fltCfg(k) {
   const [W, H] = curDims(), L = S.flt.lighting;
-  if (k === 'lighting') return PSFX.leConfig(L, W, H);   // 界面值 → 引擎参数（engine.js）
+  if (k === 'lighting') { leFix(L, W, H); return PSFX.leConfig(L, W, H); }   // 界面值 → 引擎参数（engine.js）
   if (k === 'surface') return { type: 'surface', radius: S.flt.surface.radius, threshold: S.flt.surface.threshold };
   return { type: 'motion', angle: S.flt.motion.angle, dist: S.flt.motion.dist };
 }
@@ -581,7 +588,7 @@ function buildCfg() {
 }
 let worker = null, reqId = 0, busy = false, pending = false;
 const wver = new Map();   // worker 里缓存的各图层版本
-try { worker = new Worker('worker.js?v=8'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=9'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
 const lcache = new Map();
 function localCompose(cfg) {
   for (const L of cfg.layers) {
@@ -764,19 +771,49 @@ function drawOverlay() {
 }
 // 画面上的光源控件（同 PS：聚光灯 = 光照范围椭圆，点光 = 圆，无限光 = 球 + 方向杆）。坐标：图像像素，y 向下
 const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-function spotFoot(L, W, H) {   // 45° 半角光锥和画面的交线
-  const P = [L.x * W, L.y * H, L.z * H], a = nrm3([(L.tx - L.x) * W, (L.ty - L.y) * H, -L.z * H]);
-  const u = nrm3(cross3(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), v = cross3(a, u), c = Math.SQRT1_2, M = 3 * Math.max(W, H);
-  const T = [L.tx * W, L.ty * H], pts = [];
-  for (let i = 0; i < 64; i++) {
-    const t = i / 64 * 2 * Math.PI, r = [0, 1, 2].map(j => (a[j] + (u[j] * Math.cos(t) + v[j] * Math.sin(t))) * c);
-    const k = r[2] < -1e-4 ? -P[2] / r[2] : Infinity;
-    let q = [P[0] + r[0] * k, P[1] + r[1] * k];
-    const dd = Math.hypot(q[0] - T[0], q[1] - T[1]);
-    if (!isFinite(dd) || dd > M) { const hz = nrm3([r[0], r[1], 0]); q = [T[0] + hz[0] * M, T[1] + hz[1] * M]; }
-    pts.push(q);
+/* 聚光灯控件 = PS 2021 的样子和手感（2026-12-11 在 PS 里逐个拖、量截图得出，`le_widget.py` / `le_hotfit.py`）：
+   - 外圈 = 45° 半角光锥和画面的交线，一定是椭圆：灯高 h、光轴偏离竖直 φ →
+     半长轴 A = h/cos2φ（沿光照方向）、半短轴 B = h/√cos2φ、中心在灯投影点前方 h·tan2φ（灯就在外圈靠灯那一端里面一点）。
+     反过来 cos2φ = (B/A)²、h = B²/A，所以 φ 永远 < 45°、外圈不会开口（旧版允许拖到 ≥45°，光锥越过地平线，外圈被截成折线、光也拖成一大片）。
+   - 内圈 = 同一盏灯、同一根轴、半角 β = 22.5°·(1 + 聚光/100) 的光锥交线（聚光 -100 = 一个点，100 = 和外圈重合；量了 5 个值误差 ≤ 0.5px）。
+   - 中心钉在外圈中心，外面一圈强度环：从 12 点起画 强度/100 × 180°，正 = 顺时针，负 = 逆时针。
+   - 拖：圈内 = 移动；长轴两端 = 旋转 + 改长短（中心不动）；短轴两端 = 旋转 + 改胖瘦；内圈边 = 聚光；强度环 = 强度。
+   - 没选中的灯只在灯的位置画一个黄色小图标（同 PS）。 */
+const SPOT_CMIN = 0.01;   // cos2φ 下限（φ ≤ 44.7°），外圈最长 = 100 × 灯高
+const SPOT_PHIMAX = Math.acos(SPOT_CMIN) / 2;
+function spotDir(L, W, H) {
+  const dx = (L.tx - L.x) * W, dy = (L.ty - L.y) * H, r = Math.hypot(dx, dy);
+  if (r > 1e-9) return [dx / r, dy / r, r];
+  const a = L.rot ?? Math.PI / 2; return [Math.cos(a), Math.sin(a), 0];   // 正对下方时光轴没有方向，用记下的朝向
+}
+function spotGeom(L, W, H) {
+  const h = Math.max(1e-6, L.z * H), [ux, uy, r] = spotDir(L, W, H), phi = Math.min(SPOT_PHIMAX, Math.atan2(r, h));
+  const c = Math.cos(2 * phi), uc = h * Math.tan(2 * phi), P = [L.x * W, L.y * H];
+  return { h, phi, dir: [ux, uy], P, C: [P[0] + ux * uc, P[1] + uy * uc], A: h / c, B: h / Math.sqrt(c) };
+}
+// 由外圈（中心 C、光照方向 dir、半长轴 A、半短轴 B）反推灯；B 不能超过 A（= 圆 = 正对下方）
+function spotSet(L, W, H, C, dir, A, B) {
+  B = Math.max(0.5, B); A = Math.max(B, A);
+  const c = Math.max(SPOT_CMIN, Math.min(1, (B / A) ** 2)), h = B * Math.sqrt(c), phi = Math.acos(c) / 2, uc = h * Math.tan(2 * phi), t = h * Math.tan(phi);
+  const P = [C[0] - dir[0] * uc, C[1] - dir[1] * uc];
+  L.x = P[0] / W; L.y = P[1] / H; L.z = h / H; L.tx = (P[0] + dir[0] * t) / W; L.ty = (P[1] + dir[1] * t) / H;
+  L.rot = Math.atan2(dir[1], dir[0]);
+}
+// 半角 β 的光锥和画面的交线：沿 dir 的半轴 a、横向半轴 b、中心
+function spotCone(g, beta) {
+  const { h, phi, dir, P } = g, u1 = h * Math.tan(phi - beta), u2 = h * Math.tan(phi + beta), um = (u1 + u2) / 2;
+  const K = Math.cos(beta) ** 2 - Math.sin(phi) ** 2, R = h * h * (Math.sin(2 * phi) ** 2 / (4 * K) + Math.cos(phi) ** 2 - Math.cos(beta) ** 2);
+  return { C: [P[0] + dir[0] * um, P[1] + dir[1] * um], a: (u2 - u1) / 2, b: Math.sqrt(Math.max(0, R)) / Math.cos(beta) };
+}
+const spotBeta = hs => Math.PI / 8 * (1 + Math.max(-100, Math.min(100, hs)) / 100);
+// 数字框 / 旧存档里光轴偏得超过上限的聚光灯：照射点往灯下方拉回（灯不动）
+function leFix(st, W, H) {
+  for (const L of st.lights) {
+    if (L.type !== 'spot') continue;
+    const h = Math.max(1e-6, L.z * H), [ux, uy, r] = spotDir(L, W, H);
+    if (Math.atan2(r, h) <= SPOT_PHIMAX + 1e-9) continue;
+    const t = h * Math.tan(SPOT_PHIMAX); L.tx = L.x + ux * t / W; L.ty = L.y + uy * t / H;
   }
-  return pts;
 }
 function drawLE() {
   const st = S.flt.lighting, [W, H] = curDims(), [kx, ky] = svgK();
@@ -789,23 +826,69 @@ function drawLE() {
     const ring = (x, y, r, extra) => mk('circle', Object.assign({ cx: x, cy: y, r, fill: 'rgba(0,0,0,.25)', stroke: col, 'stroke-width': 3, class: 'h' }, extra), g);
     const sq = (x, y) => mk('rect', { x: x - 7, y: y - 7, width: 14, height: 14, fill: col, stroke: '#000', 'stroke-width': 1.5, class: 'h' }, g);
     if (L.type === 'spot') {
-      const foot = spotFoot(L, W, H), [cx, cy] = sv(L.tx * W, L.ty * H), [lx, ly] = sv(L.x * W, L.y * H);
-      mk('path', { d: 'M' + foot.map(p => sv(...p).join(',')).join('L') + 'Z', fill: 'none', stroke: col, 'stroke-width': cur ? 2 : 1.5, 'stroke-dasharray': cur ? '' : '6 5' }, g);
-      if (cur) mk('line', { x1: lx, y1: ly, x2: cx, y2: cy, stroke: col, 'stroke-width': 1.5, 'stroke-dasharray': '5 4' }, g);
-      const c = ring(cx, cy, 11);
-      leDrag(c, i, () => ({ x: L.x, y: L.y, tx: L.tx, ty: L.ty }), (p, p0, s) => {
-        const dx = (p[0] - p0[0]) / W, dy = (p[1] - p0[1]) / H; L.x = s.x + dx; L.y = s.y + dy; L.tx = s.tx + dx; L.ty = s.ty + dy; });
-      if (cur) {
-        const l = mk('circle', { cx: lx, cy: ly, r: 9, fill: col, stroke: '#000', 'stroke-width': 2, class: 'h' }, g);
-        leDrag(l, i, null, p => { L.x = p[0] / W; L.y = p[1] / H; });
-        // 椭圆短轴两端（和照射点连线垂直的方向上离中心最远的点附近）放大小把手
-        const T = [L.tx * W, L.ty * H], ax = nrm3([(L.tx - L.x) * W, (L.ty - L.y) * H, 0]), perp = [-ax[1], ax[0]];
-        let best = foot[0], bs = -1; for (const q of foot) { const s = (q[0] - T[0]) * perp[0] + (q[1] - T[1]) * perp[1]; if (s > bs) { bs = s; best = q; } }
-        const h = sq(...sv(...best));
-        leDrag(h, i, () => ({ x: L.x, y: L.y, z: L.z, r0: Math.hypot(best[0] - T[0], best[1] - T[1]) || 1 }), (p, p0, s) => {
-          const k = Math.max(0.05, Math.hypot(p[0] - T[0], p[1] - T[1]) / s.r0);
-          L.x = L.tx + (s.x - L.tx) * k; L.y = L.ty + (s.y - L.ty) * k; L.z = Math.max(1 / H, s.z * k); });
+      const G = spotGeom(L, W, H), [ux, uy] = G.dir, pv = [-uy, ux];
+      const moveStart = () => ({ x: L.x, y: L.y, tx: L.tx, ty: L.ty });
+      const moveBy = (p, p0, s) => { const dx = (p[0] - p0[0]) / W, dy = (p[1] - p0[1]) / H; L.x = s.x + dx; L.y = s.y + dy; L.tx = s.tx + dx; L.ty = s.ty + dy; };
+      if (!cur) {   // 没选中：灯的位置上一个小图标（点一下选中，拖 = 移动）
+        const [px, py] = sv(...G.P), ang = Math.atan2(uy * ky, ux * kx) * 180 / Math.PI;
+        const ic = mk('g', { transform: `translate(${px},${py}) rotate(${ang})`, class: 'h' }, g);
+        mk('circle', { r: 13, fill: 'rgba(0,0,0,0)' }, ic);
+        mk('path', { d: 'M-5,0 L9,-6 L9,6 Z', fill: 'none', stroke: '#ffd54a', 'stroke-width': 1.8, 'stroke-linejoin': 'round' }, ic);
+        mk('circle', { r: 2.2, cx: -5, fill: '#ffd54a' }, ic);
+        leDrag(ic, i, moveStart, moveBy);
+        continue;
       }
+      // 椭圆（沿 dir 半轴 a、横向半轴 b）用两段 SVG 椭圆弧画，任意细长都是光滑的（画布显示是等比缩放，kx = ky）
+      const ell = (C, a, b) => {
+        const p1 = sv(C[0] + ux * a, C[1] + uy * a).map(v => v.toFixed(2)), p2 = sv(C[0] - ux * a, C[1] - uy * a).map(v => v.toFixed(2));
+        const rx = Math.max(0.01, a * kx).toFixed(2), ry = Math.max(0.01, b * kx).toFixed(2), rot = (Math.atan2(uy, ux) * 180 / Math.PI).toFixed(3);
+        return `M${p1} A${rx},${ry} ${rot} 1 1 ${p2} A${rx},${ry} ${rot} 1 1 ${p1}Z`; };
+      const outer = ell(G.C, G.A, G.B), inC = spotCone(G, spotBeta(L.hotspot)), inner = ell(inC.C, inC.a, inC.b);
+      // 圈内 = 移动（透明填充接住指针）
+      const area = mk('path', { d: outer, fill: 'rgba(0,0,0,0)', stroke: 'none', class: 'h' }, g);
+      leDrag(area, i, moveStart, moveBy);
+      for (const [w, c] of [[4, 'rgba(0,0,0,.45)'], [1.4, 'rgba(255,255,255,.95)']]) mk('path', { d: outer, fill: 'none', stroke: c, 'stroke-width': w }, g);
+      // 内圈（聚光）：边上 ±7px 可以拖
+      if (inC.a > 0.5) for (const [w, c] of [[3.5, 'rgba(0,0,0,.45)'], [1.3, 'rgba(255,255,255,.95)']]) mk('path', { d: inner, fill: 'none', stroke: c, 'stroke-width': w }, g);
+      const ih = mk('path', { d: inC.a > 0.5 ? inner : outer, fill: 'none', stroke: 'rgba(0,0,0,0)', 'stroke-width': 14, class: 'h', style: 'pointer-events:stroke' }, g);
+      if (inC.a <= 0.5) ih.remove();
+      else leDrag(ih, i, null, p => {   // 内圈过鼠标：β = 光轴和「灯 → 鼠标点」的夹角
+        const a = [ux * Math.sin(G.phi), uy * Math.sin(G.phi), -Math.cos(G.phi)], r = nrm3([p[0] - G.P[0], p[1] - G.P[1], -G.h]);
+        const beta = Math.acos(Math.max(-1, Math.min(1, a[0] * r[0] + a[1] * r[1] + a[2] * r[2])));
+        L.hotspot = Math.round(Math.max(-100, Math.min(100, (beta / (Math.PI / 8) - 1) * 100)) * 10) / 10; });
+      // 四个把手：长轴两端（旋转 + 长短）、短轴两端（旋转 + 胖瘦），中心不动
+      const handle = (q, fn) => {
+        const [hx, hy] = sv(...q), hg = mk('g', { class: 'h' }, g);
+        mk('circle', { cx: hx, cy: hy, r: 13, fill: 'rgba(0,0,0,0)' }, hg);
+        mk('circle', { cx: hx, cy: hy, r: 4.5, fill: '#fff', stroke: 'rgba(0,0,0,.55)', 'stroke-width': 1.5 }, hg);
+        leDrag(hg, i, () => ({ C: G.C.slice(), A: G.A, B: G.B }), fn);
+      };
+      for (const sgn of [1, -1]) {
+        handle([G.C[0] + sgn * ux * G.A, G.C[1] + sgn * uy * G.A], (p, p0, s) => {
+          const v = [p[0] - s.C[0], p[1] - s.C[1]], len = Math.hypot(...v); if (len < 1) return;
+          spotSet(L, W, H, s.C, [sgn * v[0] / len, sgn * v[1] / len], len, s.B); });
+        handle([G.C[0] + sgn * pv[0] * G.B, G.C[1] + sgn * pv[1] * G.B], (p, p0, s) => {
+          const v = [p[0] - s.C[0], p[1] - s.C[1]], len = Math.hypot(...v); if (len < 1) return;
+          const q = [sgn * v[0] / len, sgn * v[1] / len];   // 新的横向 → 光照方向 = (q.y, -q.x)
+          spotSet(L, W, H, s.C, [q[1], -q[0]], s.A, Math.min(len, s.A)); });
+      }
+      // 中心钉 + 强度环
+      const [cx, cy] = sv(...G.C), RR = 15, I = Math.max(-100, Math.min(100, L.intensity)), sw = I / 100 * Math.PI;
+      mk('circle', { cx, cy, r: RR, fill: 'none', stroke: 'rgba(0,0,0,.5)', 'stroke-width': 6 }, g);
+      if (Math.abs(sw) > 1e-3) {
+        const ex = cx + RR * Math.sin(sw), ey = cy - RR * Math.cos(sw);
+        mk('path', { d: `M${cx},${cy - RR} A${RR},${RR} 0 ${Math.abs(sw) > Math.PI ? 1 : 0} ${sw > 0 ? 1 : 0} ${ex.toFixed(2)},${ey.toFixed(2)}`, fill: 'none', stroke: 'rgba(255,255,255,.85)', 'stroke-width': 4 }, g);
+      }
+      const ringH = mk('circle', { cx, cy, r: RR, fill: 'none', stroke: 'rgba(0,0,0,0)', 'stroke-width': 12, class: 'h', style: 'pointer-events:stroke' }, g);
+      leDrag(ringH, i, () => ({ last: I }), (p, p0, s) => {   // 从 12 点起顺时针 = 正（最多 180° = 100），逆时针 = 负
+        const [qx, qy] = sv(...p); let v = Math.atan2(qx - cx, -(qy - cy)) / Math.PI * 100;
+        if (Math.abs(v - s.last) > 100) v = s.last > 0 ? 100 : -100;   // 拖过 6 点钟不跳到另一头
+        s.last = v; L.intensity = Math.round(v * 10) / 10; });
+      const pin = mk('g', { class: 'h' }, g);
+      mk('circle', { cx, cy, r: 9, fill: 'rgba(0,0,0,.35)' }, pin);
+      mk('circle', { cx, cy, r: 5.5, fill: 'none', stroke: '#fff', 'stroke-width': 1.8 }, pin);
+      mk('circle', { cx, cy, r: 1.8, fill: '#fff' }, pin);
+      leDrag(pin, i, moveStart, moveBy);
     } else if (L.type === 'point') {
       const [cx, cy] = sv(L.x * W, L.y * H), R = L.z * H * kx;
       mk('circle', { cx, cy, r: R, fill: 'none', stroke: col, 'stroke-width': cur ? 2 : 1.5, 'stroke-dasharray': cur ? '' : '6 5' }, g);

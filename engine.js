@@ -479,14 +479,42 @@ function shiftImg(img, dx, dy) {
 /* 多图层合成（同 PS）：从下往上，每层带自己的图层样式叠到下面已合成的结果上。
    cfg = { w, h, bg:[r,g,b]|null, global:{angle,alt}, selMask, layers:[{img, fx, visible, dx, dy, preview:滤镜|null}] }
    preview = 正在预览的滤镜（只作用于该层；有 selMask 时只在选区内） */
+/* IPV 质感台效果（ipv/ipv_fx.js，要先加载）：在图层像素上、图层样式之下，按 pct% 和原像素混合。
+   满强度的结果按图层像素对象缓存（worker 和主线程都按图层版本复用同一个对象），拖「应用 %」只重新混合。 */
+const ipvCache = new WeakMap();
+function ipvFull(img, cacheable) {
+  const IPV = root.PSFX_IPV || (typeof globalThis !== 'undefined' && globalThis.PSFX_IPV);
+  if (!IPV) throw new Error('IPV 质感台模块没加载（ipv/*.js）');
+  if (cacheable && ipvCache.has(img)) return ipvCache.get(img);
+  const full = IPV.run(img);
+  if (cacheable) ipvCache.set(img, full);
+  return full;
+}
+function ipvMix(img, full, pct) {
+  const t = Math.max(0, Math.min(100, pct)) / 100;
+  if (!full || t <= 0) return img;
+  if (t >= 1) return full;
+  const d = new Float32Array(img.d.length), a = img.d, b = full.d;
+  for (let i = 0; i < d.length; i++) d[i] = a[i] + (b[i] - a[i]) * t;   // 透明度两边一样，直接按 RGBA 线性混合
+  return { w: img.w, h: img.h, d };
+}
+function ipvLayer(img, ipv) { return ipv && ipv.on && ipv.pct > 0 ? ipvMix(img, ipvFull(img, false), ipv.pct) : img; }
 function compose(cfg) {
   let acc = null;
   if (cfg.bg) { const d = new Float32Array(cfg.w * cfg.h * 4); for (let i = 0; i < cfg.w * cfg.h; i++) { d[i * 4] = cfg.bg[0]; d[i * 4 + 1] = cfg.bg[1]; d[i * 4 + 2] = cfg.bg[2]; d[i * 4 + 3] = 1; } acc = { w: cfg.w, h: cfg.h, d }; }
   for (const L of cfg.layers) {
     if (!L.visible) continue;
     let im = L.img;
-    if (L.dx || L.dy) im = shiftImg(im, L.dx | 0, L.dy | 0);
-    if (L.preview) { const nx = applyFilter(im, L.preview); im = cfg.selMask ? mixSel(im, nx, cfg.selMask, true) : nx; }
+    const ipvOn = L.ipv && L.ipv.on && L.ipv.pct > 0;
+    if (L.preview) {
+      if (L.dx || L.dy) im = shiftImg(im, L.dx | 0, L.dy | 0);
+      const nx = applyFilter(im, L.preview); im = cfg.selMask ? mixSel(im, nx, cfg.selMask, true) : nx;
+      if (ipvOn) im = ipvMix(im, ipvFull(im, false), L.ipv.pct);
+    } else {
+      // 没在预览滤镜：IPV 结果跟着图层像素缓存，先算再平移（效果只看内容外框，平移不影响）
+      if (ipvOn) im = ipvMix(im, ipvFull(im, true), L.ipv.pct);
+      if (L.dx || L.dy) im = shiftImg(im, L.dx | 0, L.dy | 0);
+    }
     const fx = Object.assign({}, L.fx || {}, { global: cfg.global });
     const anyFx = FX_KEYS.some(k => fx[k] && fx[k].on);
     acc = anyFx || acc ? layerStyle(im, fx, acc) : im;
@@ -540,6 +568,6 @@ function leConfig(st, W, H) {
   return { type: 'lighting', lights, exposure: st.exposure, gloss: st.gloss, metallic: st.metallic, ambience: st.ambience,
     ambColor: hx(st.colorize), texture: st.texture, height: st.height * 10 };
 }
-const api = { render, compose, applyFilter, shiftImg, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, hotspotToAfpw, afpwToHotspot, leConfig, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
+const api = { render, compose, ipvLayer, ipvFull, ipvMix, applyFilter,shiftImg, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, hotspotToAfpw, afpwToHotspot, leConfig, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PSFX = api;
 })(typeof self !== 'undefined' ? self : this);

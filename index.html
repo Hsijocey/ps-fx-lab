@@ -122,14 +122,14 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 </header>
 <div id="layout">
   <div id="stage">
-    <div id="view" class="chk"><div id="wrap"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
+    <div id="view" style="background:#000"><div id="wrap"><canvas id="cv"></canvas><svg id="ov"></svg></div></div>
     <div id="bar">
       <button id="undo" title="撤销 Ctrl+Z">↶ 撤销</button><button id="redo" title="重做 Ctrl+Shift+Z">↷</button>
       <button id="lasso">套索</button><button id="move" title="移动当前图层">移动</button>
       <button id="orig">按住看原图</button>
       尺寸 <select id="insz"></select>
       缩放 <select id="zoom"><option value="fit">适应</option><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select>
-      背景 <select id="bgm"><option value="none">透明</option><option value="color">纯色图层</option></select>
+      背景 <select id="bgm" title="黑底 / 棋盘格只是预览，导出都是透明 PNG；纯色图层会一起导出"><option value="black">黑底（导出透明）</option><option value="none">棋盘格（导出透明）</option><option value="color">纯色图层（导出带底色）</option></select>
       <input type="color" id="bgc" value="#c8beaa">
       <span id="stat"></span>
     </div>
@@ -160,8 +160,13 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
     <div id="pxOut"></div>
   </div>
 </div>
-<script src="engine.js?v=7"></script>
-<script src="le_presets.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="ipv/ipv-compositor.js?v=8"></script>
+<script src="ipv/image-processing.js?v=8"></script>
+<script src="ipv/inner-bevel.js?v=8"></script>
+<script src="ipv/recipe.js?v=8"></script>
+<script src="ipv/ipv_fx.js?v=8"></script>
+<script src="engine.js?v=8"></script>
+<script src="le_presets.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

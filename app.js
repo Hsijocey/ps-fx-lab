@@ -30,8 +30,10 @@ function fxDefaults() {
       colorStops: GRAD_PRESETS.bt.colorStops.map(s => ({ ...s })), alphaStops: GRAD_PRESETS.bt.alphaStops.map(s => ({ ...s })) },
     outerGlow: { on: false, mode: 'Mltp', color: '#000000', opacity: 92, spread: 0, size: 7, range: 50 },
     dropShadow: { on: false, mode: 'Mltp', color: '#000000', opacity: 58, angle: 120, useGlobal: false, dist: 1, spread: 35, size: 1, knockout: true },
+    ipv: { on: false, pct: 100 },   // IPV 质感台效果（最底层，默认不开）
   };
 }
+const ipvOf = fx => fx.ipv || (fx.ipv = { on: false, pct: 100 });
 // 光照效果：数值全部是 PS 2021 界面上的数（强度/聚光/曝光度/光泽/金属质感/环境/高度 都是 -100..100）。
 // 灯的位置按画布归一化：x/W、y/H（y 向下）、z/H；聚光灯另存照射点 tx,ty；无限光存方向 dx,dy,dz（y 向下，dz<0 = 朝画面）。
 // 默认 = 112 个 PSD 里最常见的那盏灯（强度 17、聚光 33.6，曝光 15、光泽 58、金属 100、环境 64、纹理 红、高度 1）
@@ -55,7 +57,7 @@ function leMigrate(o) {   // 旧版（一盏聚光、内部数值）→ 新格�
 }
 function defaults() {
   return {
-    v: 2, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
+    v: 2, zoom: 'fit', bgMode: 'black', bgColor: '#c8beaa', pad: 0,
     px: { sizes: [60, 55, 50, 45, 40], custom: '', shape: 'sq', trim: true, margin: 0 },
     inp: { size: 'orig', trim: true, shape: 'sq' },
     sel: { pts: [], closed: false, invert: false, feather: 0 },
@@ -78,6 +80,10 @@ try {
     for (const k of FLT_KEYS) if (s[k]) { const { on, sel, ...r } = s[k]; Object.assign(S.flt[k], r); }
   }
 } catch (e) { }
+// 预览默认改成黑底（导出仍是透明）：以前存的「透明」（棋盘格）一次性换成黑底
+if (S.bgv !== 2) { if (S.bgMode === 'none') S.bgMode = 'black'; S.bgv = 2; }
+if (!['black', 'none', 'color'].includes(S.bgMode)) S.bgMode = 'black';
+S.fxp = Object.assign(fxDefaults(), S.fxp || {}); S.fxp.ipv.on = false;
 S.flt = Object.assign(defaults().flt, S.flt || {});
 S.flt.lighting = leMigrate(S.flt.lighting);
 for (const k of FLT_KEYS) S.flt[k].prev = false;
@@ -88,8 +94,9 @@ const save = () => { try { localStorage.setItem('psfx_v1', JSON.stringify(S)); }
 const D = { w: 0, h: 0, layers: [], cur: 0, hist: [], fut: [] };
 let verSeq = 0, idSeq = 0, nameSeq = 0, styleClip = null, lastFilter = null;
 const curL = () => D.layers[D.cur];
-const anyOn = fx => FX_KEYS.some(k => fx[k].on);
-function newFx() { const f = deep(S.fxp); for (const k of FX_KEYS) f[k].on = false; return f; }
+const anyStyle = fx => FX_KEYS.some(k => fx[k].on);
+const anyOn = fx => anyStyle(fx) || !!(fx.ipv && fx.ipv.on);
+function newFx() { const f = deep(S.fxp); for (const k of FX_KEYS) f[k].on = false; ipvOf(f).on = false; return f; }
 function mkLayer(name, u8, fx) { return { id: ++idSeq, name: name || '图层 ' + (++nameSeq), u8, ver: ++verSeq, fx: fx || newFx(), visible: true }; }
 function setPx(L, u8) { L.u8 = u8; L.ver = ++verSeq; }
 function snap(label) { return { label, pad: S.pad, cur: D.cur, w: D.w, h: D.h, layers: D.layers.map(l => ({ ...l, fx: deep(l.fx) })) }; }
@@ -145,6 +152,10 @@ const SECTIONS = [
     SEL('mode', '混合模式', MODES), COL('color', '颜色'), R('opacity', '不透明度', 0, 100, 1, '%'),
     ANG(), CHK('useGlobal', '使用全局光'), R('dist', '距离', 0, 100, 1, 'px'), R('spread', '扩展', 0, 100, 1, '%'), R('size', '大小', 0, 100, 1, 'px'),
     CHK('knockout', '图层挖空投影')] },
+  { key: 'ipv', title: 'IPV 质感台效果', tag: '最底层', fields: [R('pct', '应用', 0, 100, 1, '%')],
+    note: '一键套用「美工工作台 › IPV 质感台」默认参数出的成品（工人明暗流程 + 边缘细浮雕，出灰度），直接用的是质感台的同一份代码。' +
+      '作用在当前图层的最底层：先处理图层像素，按「应用 %」和原图混合，图层样式再叠在它上面。不改像素，跟图层走；「栅格化图层样式」会把它一起烤进去。' +
+      '和质感台的区别只有尺寸：这里保持图层原尺寸，内容最长边超过 298px 时先缩小算明暗、再按原尺寸放回（边缘细浮雕在原尺寸上做）。' },
   { key: 'global', title: '全局光', tag: '', always: true, fields: [R('angle', '角度', -180, 180, 1, '°'), R('alt', '高度', 0, 90, 1, '°')] },
   { key: 'canvas', title: '画布 / 导入', tag: '', always: true, fields: [{ t: 'canvas' }] },
 ];
@@ -167,6 +178,7 @@ function secState(sec) {
   if (sec.key === 'global') return S.global;
   if (sec.key === 'canvas') return S;
   if (sec.filter) return S.flt[sec.key];
+  if (sec.key === 'ipv') return ipvOf(curL().fx);
   return curL().fx[sec.key];
 }
 function buildSection(sec) {
@@ -431,7 +443,7 @@ function buildLayers() {
     const L = D.layers[i];
     const eye = el('input', { type: 'checkbox', title: '显示 / 隐藏' }); eye.checked = L.visible;
     eye.onclick = e => e.stopPropagation(); eye.onchange = () => { L.visible = eye.checked; changed(); };
-    const n = FX_KEYS.filter(k => L.fx[k].on).length;
+    const n = FX_KEYS.filter(k => L.fx[k].on).length + (L.fx.ipv && L.fx.ipv.on ? 1 : 0);
     const row = el('div', { class: 'lrow' + (i === D.cur ? ' cur' : '') }, eye, thumb(L), el('span', { class: 'ln' }, L.name), n ? el('span', { class: 'fx' }, 'fx ' + n) : null);
     row.onclick = () => { if (D.cur === i) return; D.cur = i; buildAll(); changed(); };
     list.append(row);
@@ -446,7 +458,7 @@ function buildLayers() {
     B('栅格化图层样式', opRasterize, !anyOn(L.fx), '把图层样式烤进像素，之后可以再加一次'),
     B('拷贝图层样式', () => { styleClip = deep(L.fx); buildAll(); toast('已拷贝图层样式'); }, !anyOn(L.fx)),
     B('粘贴图层样式', () => { pushHist('粘贴图层样式'); L.fx = deep(styleClip); buildAll(); changed(); }, !styleClip),
-    B('清除图层样式', () => { pushHist('清除图层样式'); for (const k of FX_KEYS) L.fx[k].on = false; buildAll(); changed(); }, !anyOn(L.fx))));
+    B('清除图层样式', () => { pushHist('清除图层样式'); for (const k of FX_KEYS) L.fx[k].on = false; ipvOf(L.fx).on = false; buildAll(); changed(); }, !anyOn(L.fx))));
   return box;
 }
 function refreshLayers() { const o = $('#layers'); if (o) o.replaceWith(buildLayers()); }
@@ -460,6 +472,7 @@ function buildAll() {
   ctl.append(el('p', { class: 'gnote' }, el('b', null, '图层样式'), ' — 挂在当前图层「' + curL().name + '」上，不改像素，跟着图层形状走。只想给一部分加：先「套索」选区 →「拷贝到新图层」→ 给新图层加。叠加计算顺序同 PS：投影 / 外发光在下，渐变叠加 → 内阴影 → 斜面在上。'));
   for (const k of FX_KEYS) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
   for (const k of ['global', 'canvas']) ctl.append(buildSection(SECTIONS.find(s => s.key === k)));
+  ctl.append(buildSection(SECTIONS.find(s => s.key === 'ipv')));   // 用户要求放在最底下
 }
 
 /* ---------- 图像 / 导入 ---------- */
@@ -562,13 +575,13 @@ function buildCfg() {
   const pk = previewKey(), pv = pk ? fltCfg(pk) : null;
   return {
     w: D.w, h: D.h, bg: S.bgMode === 'color' ? hex(S.bgColor) : null, global: S.global, selMask: pk ? selMask() : null,
-    layers: D.layers.map((L, i) => ({ id: L.id, ver: L.ver, visible: L.visible, fx: styleCfg(L.fx),
+    layers: D.layers.map((L, i) => ({ id: L.id, ver: L.ver, visible: L.visible, fx: styleCfg(L.fx), ipv: L.fx.ipv && L.fx.ipv.on ? { on: true, pct: L.fx.ipv.pct } : null,
       dx: i === D.cur ? moveOff[0] : 0, dy: i === D.cur ? moveOff[1] : 0, preview: i === D.cur ? pv : null })),
   };
 }
 let worker = null, reqId = 0, busy = false, pending = false;
 const wver = new Map();   // worker 里缓存的各图层版本
-try { worker = new Worker('worker.js?v=7'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=8'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
 const lcache = new Map();
 function localCompose(cfg) {
   for (const L of cfg.layers) {
@@ -614,6 +627,7 @@ let deb = null;
 function changed(now) {
   const L = curL();   // 当前图层的样式参数记作「上次用的」，新图层沿用
   if (L) for (const k of FX_KEYS) { const { on, ...r } = L.fx[k]; S.fxp[k] = Object.assign(deep(r), { on: false }); }
+  if (L && L.fx.ipv) S.fxp.ipv = { on: false, pct: L.fx.ipv.pct };
   save(); if (gradPaint) gradPaint();
   clearTimeout(deb); deb = setTimeout(run, now ? 0 : 60);
   drawOverlay();
@@ -622,6 +636,11 @@ function changed(now) {
 /* ---------- 破坏性操作（主线程，同 PS：都进历史记录） ---------- */
 const F = L => PSFX.fromRGBA8(D.w, D.h, L.u8), U = img => PSFX.toRGBA8(img);
 const fxFull = L => Object.assign(styleCfg(L.fx), { global: S.global });
+// 图层的完整外观（IPV 最底层 → 图层样式），bg = 下面已合成的结果（向下合并用）
+function bakeLayer(L, bg) {
+  const im = PSFX.ipvLayer(F(L), L.fx.ipv);
+  return anyStyle(L.fx) || bg ? PSFX.layerStyle(im, fxFull(L), bg) : im;
+}
 const TITLES = Object.fromEntries(SECTIONS.map(s => [s.key, s.title]));
 function busyOp(msg, fn) { toast(msg); setTimeout(() => { try { fn(); } catch (err) { console.error(err); toast('出错：' + err); } }, 20); }
 function applyFilterOp(k) {
@@ -674,7 +693,7 @@ function opRasterize() {
   const L = curL(); if (!anyOn(L.fx)) return;
   busyOp('正在栅格化…', () => {
     pushHist('栅格化图层样式');
-    setPx(L, U(PSFX.layerStyle(F(L), fxFull(L), null))); for (const k of FX_KEYS) L.fx[k].on = false;
+    setPx(L, U(bakeLayer(L, null))); for (const k of FX_KEYS) L.fx[k].on = false; ipvOf(L.fx).on = false;
     buildAll(); changed(true); toast('图层样式已烤进像素，可以再加一次');
   });
 }
@@ -684,9 +703,9 @@ function opMergeDown() {
   busyOp('正在合并…', () => {
     const L = curL(), B = D.layers[D.cur - 1];
     let b = null;
-    if (B.visible) { b = F(B); if (anyOn(B.fx)) b = PSFX.layerStyle(b, fxFull(B), null); }
+    if (B.visible) b = bakeLayer(B, null);
     let out = b;
-    if (L.visible) out = anyOn(L.fx) || b ? PSFX.layerStyle(F(L), fxFull(L), b) : F(L);
+    if (L.visible) out = bakeLayer(L, b);
     pushHist('向下合并');
     setPx(B, out ? U(out) : new Uint8ClampedArray(D.w * D.h * 4)); B.fx = newFx(); B.visible = true;
     D.layers.splice(D.cur, 1); D.cur--;
@@ -718,7 +737,8 @@ function layoutZoom() {
 $('#zoom').value = S.zoom; $('#zoom').onchange = e => { S.zoom = e.target.value; save(); layoutZoom(); };
 window.addEventListener('resize', layoutZoom);
 $('#bgm').value = S.bgMode; $('#bgc').value = S.bgColor;
-const applyBg = () => { view.classList.toggle('chk', S.bgMode === 'none'); view.style.background = S.bgMode === 'none' ? '' : '#111214'; $('#bgc').style.display = S.bgMode === 'color' ? '' : 'none'; };
+// 黑底 = 只是预览底色（画布透明处透出黑色），导出不带；纯色图层 = 真的合成进去，导出也带
+const applyBg = () => { view.classList.toggle('chk', S.bgMode === 'none'); view.style.background = S.bgMode === 'black' ? '#000' : S.bgMode === 'none' ? '' : '#111214'; $('#bgc').style.display = S.bgMode === 'color' ? '' : 'none'; };
 $('#bgm').onchange = e => { S.bgMode = e.target.value; applyBg(); changed(); };
 $('#bgc').oninput = e => { S.bgColor = e.target.value; changed(); };
 applyBg();

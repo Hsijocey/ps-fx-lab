@@ -1,4 +1,5 @@
-importScripts('engine.js?v=7');
+// IPV 质感台的几个文件要按这个顺序（image-processing 加载时就要 TNOIPV6）
+importScripts('ipv/ipv-compositor.js?v=8', 'ipv/image-processing.js?v=8', 'ipv/inner-bevel.js?v=8', 'ipv/recipe.js?v=8', 'ipv/ipv_fx.js?v=8', 'engine.js?v=8');
 // 图层像素按 id + ver 缓存在 worker 里，只有改过的图层才重新传
 const cache = new Map();
 self.onmessage = e => {

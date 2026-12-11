@@ -1,4 +1,4 @@
-﻿/* 界面：照 PS 的机制
+/* 界面：照 PS 的机制
    - 文档 = 若干图层（像素）。打开图片 = 一个图层，不带任何效果。
    - 滤镜（光照效果 / 表面模糊 / 动感模糊）直接改当前图层的像素；开关只是预览，按「应用」才写进去；
      有选区时只改选区内；可以反复按，每次叠一层（= PS 的 Ctrl+F 再次应用）。
@@ -32,6 +32,27 @@ function fxDefaults() {
     dropShadow: { on: false, mode: 'Mltp', color: '#000000', opacity: 58, angle: 120, useGlobal: false, dist: 1, spread: 35, size: 1, knockout: true },
   };
 }
+// 光照效果：数值全部是 PS 2021 界面上的数（强度/聚光/曝光度/光泽/金属质感/环境/高度 都是 -100..100）。
+// 灯的位置按画布归一化：x/W、y/H（y 向下）、z/H；聚光灯另存照射点 tx,ty；无限光存方向 dx,dy,dz（y 向下，dz<0 = 朝画面）。
+// 默认 = 112 个 PSD 里最常见的那盏灯（强度 17、聚光 33.6，曝光 15、光泽 58、金属 100、环境 64、纹理 红、高度 1）
+function leDefaults() {
+  return { prev: false, preset: '', cur: 0,
+    lights: [{ type: 'spot', name: '聚光灯 1', on: true, color: '#ffffff', intensity: 17, hotspot: 33.6, x: 0.307, y: -0.049, z: 0.538, tx: 0.459, ty: 0.223 }],
+    colorize: '#ffffff', exposure: 15, gloss: 58, metallic: 100, ambience: 64, texture: 'r', height: 1 };
+}
+function leMigrate(o) {   // 旧版（一盏聚光、内部数值）→ 新格式
+  const n = leDefaults(); if (!o || typeof o !== 'object') return n;
+  if (Array.isArray(o.lights) && o.focus === undefined && o.zf === undefined) return Object.assign(n, o);
+  const L = n.lights[0];
+  if (o.x !== undefined) Object.assign(L, { x: o.x, y: o.y, z: o.zf, tx: o.tx, ty: o.ty });
+  if (o.color) L.color = o.color;
+  if (o.intensity !== undefined) L.intensity = o.intensity / 0.04;
+  if (o.focus !== undefined && typeof PSFX !== 'undefined') L.hotspot = PSFX.afpwToHotspot(o.focus);
+  for (const k of ['exposure', 'gloss', 'metallic', 'ambience', 'texture']) if (o[k] !== undefined) n[k] = o[k];
+  if (o.ambColor) n.colorize = o.ambColor;
+  if (o.height !== undefined) n.height = o.height / 10 * (o.whiteHigh === false ? -1 : 1);
+  return n;
+}
 function defaults() {
   return {
     v: 2, zoom: 'fit', bgMode: 'none', bgColor: '#c8beaa', pad: 0,
@@ -40,8 +61,7 @@ function defaults() {
     sel: { pts: [], closed: false, invert: false, feather: 0 },
     global: { angle: 104, alt: 32 },
     flt: {
-      lighting: { prev: false, x: 0.307, y: -0.049, zf: 0.538, tx: 0.459, ty: 0.223, color: '#ffffff', intensity: 0.68, focus: 2.28,
-        exposure: 15, gloss: 58, metallic: 100, ambience: 64, ambColor: '#ffffff', texture: 'r', height: 10, whiteHigh: true },
+      lighting: leDefaults(),
       surface: { prev: false, radius: 5, threshold: 15 },
       motion: { prev: false, angle: 0, dist: 10 },
     },
@@ -58,6 +78,8 @@ try {
     for (const k of FLT_KEYS) if (s[k]) { const { on, sel, ...r } = s[k]; Object.assign(S.flt[k], r); }
   }
 } catch (e) { }
+S.flt = Object.assign(defaults().flt, S.flt || {});
+S.flt.lighting = leMigrate(S.flt.lighting);
 for (const k of FLT_KEYS) S.flt[k].prev = false;
 S.pad = S.pad | 0;
 const save = () => { try { localStorage.setItem('psfx_v1', JSON.stringify(S)); } catch (e) { } };
@@ -96,14 +118,10 @@ const G = label => ({ t: 'grp', label });
 const ANG = (label = '角度') => ({ t: 'angle', label });
 const ALT = () => ({ t: 'alt', label: '高度' });
 const SECTIONS = [
-  { key: 'lighting', title: '光照效果', filter: true, fields: [
-    G('聚光灯（在预览图上拖 ● 灯 和 ◎ 照射点）'), { t: 'light' },
-    COL('color', '颜色'), R('intensity', '强度', 0, 4, 0.01, '×'), R('focus', '聚光', 0.5, 20, 0.01),
-    G('属性'), R('exposure', '曝光度', -100, 100), R('gloss', '光泽', -100, 100), R('metallic', '金属质感', -100, 100),
-    R('ambience', '环境', -100, 100), COL('ambColor', '环境色'),
-    G('纹理（高度图）'), SEL('texture', '纹理', [['none', '无'], ['r', '红'], ['g', '绿'], ['b', '蓝'], ['a', '透明度']]),
-    R('height', '高度', 0, 100), CHK('whiteHigh', '白色部分凸起'),
-  ], note: '强度、聚光是 PS 文件里存的内部数值（强度 0.68 / 聚光 2.28 是你的 PSD 里最常见的）。灯高 z 以图片像素计。' },
+  { key: 'lighting', title: '光照效果', filter: true, fields: [{ t: 'le' }],
+    note: '和 PS 2021 的「滤镜 › 渲染 › 光照效果」一样：预设、三种光源（聚光灯/点光/无限光，最多 16 盏）、属性面板的数值和范围都照 PS。' +
+      '打开预览后在图上拖：聚光灯 — 中心圈 = 整盏灯平移，实心点 = 灯的位置（照射点不动），椭圆边上的方块 = 灯远近（光圈大小，椭圆就是光照到的范围）；' +
+      '点光 — 中心 = 位置，外圈方块 = 灯高；无限光 — 拖杆头 = 光的方向（越靠中心越接近正上方）。点别的灯的中心可以切换当前光源。' },
   { key: 'surface', title: '表面模糊', filter: true, fields: [R('radius', '半径', 1, 100, 1, 'px'), R('threshold', '阈值', 2, 255, 1, '色阶')] },
   { key: 'motion', title: '动感模糊', filter: true, fields: [R('angle', '角度', -90, 90, 1, '°'), R('dist', '距离', 1, 300, 1, 'px')] },
   { key: 'bevel', title: '斜面和浮雕', tag: '图层样式', fields: [
@@ -135,13 +153,14 @@ const openSet = new Set(JSON.parse(localStorage.getItem('psfx_open') || '[]'));
 /* ---------- 生成控件 ---------- */
 const ctl = $('#ctl');
 function el(tag, attrs, ...kids) { const e = document.createElement(tag); for (const k in attrs || {}) { if (k === 'class') e.className = attrs[k]; else if (k.startsWith('on')) e[k] = attrs[k]; else e.setAttribute(k, attrs[k]); } for (const c of kids) if (c != null) e.append(c); return e; }
-function rangeRow(label, get, set, min, max, step, unit) {
+function rangeRow(label, get, set, min, max, step, unit, fmt) {
   const rg = el('input', { type: 'range', min, max, step }), nb = el('input', { type: 'number', min, max, step, inputmode: 'decimal' });
-  rg.value = nb.value = get();
+  const show = () => { const v = get(); rg.value = v; nb.value = fmt ? fmt(v) : v; };
+  show();
   rg.oninput = () => { nb.value = rg.value; set(+rg.value); };
   nb.onchange = () => { const v = +nb.value; if (!isFinite(v)) return; rg.value = v; set(v); };
   const r = el('div', { class: 'row' }, el('label', null, label), rg, nb);
-  r._sync = () => { rg.value = nb.value = get(); };
+  r._sync = () => { if (document.activeElement !== nb) show(); };
   return r;
 }
 function secState(sec) {
@@ -214,25 +233,124 @@ function buildField(f, st, sec) {
     c.onchange = () => { st[f.k] = c.checked; if (f.k === 'useGlobal') buildAll(); changed(); };
     return el('div', { class: 'row' }, el('label', null, ''), el('div', { class: 'cc' }, c, el('span', null, f.label)));
   }
-  if (f.t === 'light') return buildLight(st);
+  if (f.t === 'le') return buildLE(st);
   if (f.t === 'grad') return buildGrad(st);
   if (f.t === 'canvas') return buildCanvas();
   return el('div');
 }
 function syncAngles() { document.querySelectorAll('.angrow').forEach(r => r._sync && r._sync()); }
 
-function buildLight(st) {
-  const box = el('div');
-  const pxRow = (label, k, axis) => rangeRow(label, () => Math.round(st[k] * curDims()[axis]),
-    v => { st[k] = v / curDims()[axis]; changed(); }, -2 * 1000, 3 * 1000, 1, 'px');
-  const rows = [pxRow('灯 x', 'x', 0), pxRow('灯 y', 'y', 1), pxRow('灯高 z', 'zf', 1), pxRow('照射点 x', 'tx', 0), pxRow('照射点 y', 'ty', 1)];
-  const [W0, H0] = curDims();
-  rows.forEach((r, i) => { const [rg, nb] = r.querySelectorAll('input'), Dm = i === 0 || i === 3 ? W0 : H0; rg.min = nb.min = -Dm; rg.max = nb.max = 2 * Dm; });
-  box.append(...rows);
-  lightRows = rows;
+/* ---------- 光照效果面板（照 PS：预设 / 光照 + 光源列表 / 属性） ---------- */
+const LE_TYPES = [['spot', '聚光灯'], ['point', '点光'], ['infinite', '无限光']];
+const LE_ICON = { spot: '◭', point: '●', infinite: '✺' };
+const nrm3 = v => { const l = Math.hypot(...v) || 1; return v.map(c => c / l); };
+function leNewLight(type, st) {
+  const nm = LE_TYPES.find(t => t[0] === type)[1];
+  const n = 1 + Math.max(0, ...st.lights.filter(l => l.name.startsWith(nm + ' ')).map(l => +l.name.slice(nm.length + 1) || 0));
+  const L = { type, name: nm + ' ' + n, on: true, color: '#ffffff', intensity: 25, hotspot: type === 'spot' ? 43.7 : 0 };
+  if (type === 'spot') Object.assign(L, { x: 0.22, y: 0.22, z: 0.45, tx: 0.5, ty: 0.5 });
+  else if (type === 'point') Object.assign(L, { x: 0.5, y: 0.5, z: 0.25 });
+  else { const d = nrm3([0.5, 0.5, -0.7]); Object.assign(L, { dx: d[0], dy: d[1], dz: d[2] }); }
+  return L;
+}
+function leSetType(L, type) {   // 换类型时尽量保持灯的位置/方向
+  if (type === L.type) return;
+  const [W, H] = curDims();
+  if (L.type === 'infinite') {   // 无限光 → 放到画面中心上方，沿原方向往回退
+    const d = [L.dx * W, L.dy * H, L.dz * H].map(v => v); const dn = nrm3(d), k = 0.45 * H / Math.max(0.2, -dn[2]);
+    Object.assign(L, { x: 0.5 - dn[0] * k / W, y: 0.5 - dn[1] * k / H, z: 0.45, tx: 0.5, ty: 0.5 });
+  } else if (type === 'infinite') {
+    const d = L.type === 'spot' ? nrm3([(L.tx - L.x) * W, (L.ty - L.y) * H, -L.z * H]) : [0, 0, -1];
+    Object.assign(L, { dx: d[0], dy: d[1], dz: d[2] });
+  } else if (type === 'spot' && L.tx === undefined) Object.assign(L, { tx: L.x + 0.15, ty: L.y + 0.15 });
+  if (type === 'spot' && !L.hotspot) L.hotspot = 43.7;
+  L.type = type;
+  const nm = LE_TYPES.find(t => t[0] === type)[1]; L.name = nm + L.name.replace(/^\S+/, '');
+}
+function leApplyPreset(i, st) {
+  const p = LE_PRESETS[i];
+  Object.assign(st, { preset: p.name, cur: 0, lights: deep(p.lights), colorize: p.colorize, exposure: p.exposure, gloss: p.gloss,
+    metallic: p.metallic, ambience: p.ambience, texture: p.texture, height: p.height });
+}
+const colRow = (label, get, set) => {
+  const c = el('input', { type: 'color' }); c.value = get(); c.oninput = () => set(c.value);
+  return el('div', { class: 'row' }, el('label', null, label), el('div', { class: 'cc' }, c));
+};
+let leRender = null, leRows = [];
+function buildLE(st) {
+  const box = el('div', { class: 'le' });
+  const edited = () => { st.preset = ''; const s = box.querySelector('select'); if (s) s.value = ''; changed(); };
+  const render = () => {
+    box.innerHTML = ''; leRows = [];
+    st.cur = st.lights.length ? Math.max(0, Math.min(st.cur | 0, st.lights.length - 1)) : 0;
+    const L = st.lights[st.cur];
+    // 预设（PS 自带 17 个）
+    const ps = el('select'); ps.append(el('option', { value: '' }, '自定'));
+    LE_PRESETS.forEach((p, i) => ps.append(el('option', { value: i }, p.name)));
+    const pi = LE_PRESETS.findIndex(p => p.name === st.preset); ps.value = pi >= 0 ? String(pi) : '';
+    ps.onchange = () => { if (ps.value === '') { st.preset = ''; return; } leApplyPreset(+ps.value, st); render(); changed(); };
+    box.append(el('div', { class: 'row' }, el('label', null, '预设'), ps));
+    // 光照：新建三种灯 / 重置当前
+    const add = (t, lbl) => el('button', { onclick: () => {
+      if (st.lights.length >= 16) return toast('最多 16 盏灯（同 PS）');
+      st.lights.push(leNewLight(t, st)); st.cur = st.lights.length - 1; edited(); render();
+    } }, lbl);
+    box.append(el('div', { class: 'row' }, el('label', null, '光照'), el('div', { class: 'cc wrapb' }, add('spot', '+ 聚光灯'), add('point', '+ 点光'), add('infinite', '+ 无限光'),
+      el('button', { title: '把当前光源恢复成新建时的样子', onclick: () => { if (!L) return; const nl = leNewLight(L.type, st); nl.name = L.name; st.lights[st.cur] = nl; edited(); render(); } }, '重置'))));
+    // 光源列表（同 PS「光源」面板）
+    box.append(el('div', { class: 'grp' }, '光源'));
+    const list = el('div', { class: 'lelist' });
+    st.lights.forEach((l, i) => {
+      const eye = el('input', { type: 'checkbox', title: '显示/隐藏这盏灯' }); eye.checked = l.on !== false;
+      eye.onclick = e => e.stopPropagation(); eye.onchange = () => { l.on = eye.checked; edited(); };
+      list.append(el('div', { class: 'lerow' + (i === st.cur ? ' cur' : ''), onclick: () => { st.cur = i; render(); drawOverlay(); } },
+        eye, el('span', { class: 'leic' }, LE_ICON[l.type]), el('span', null, l.name)));
+    });
+    box.append(list);
+    if (L) box.append(el('div', { class: 'lbtns' }, el('button', { onclick: () => { st.lights.splice(st.cur, 1); edited(); render(); } }, '删除当前光源')));
+    else box.append(el('p', { class: 'note' }, '没有光源，只剩「环境」光。点上面的「+」新建。'));
+    // 属性（同 PS 属性面板，顺序一样）
+    box.append(el('div', { class: 'grp' }, '属性' + (L ? ' · ' + L.name : '')));
+    if (L) {
+      const ts = el('select'); for (const [v, n] of LE_TYPES) ts.append(el('option', { value: v }, n)); ts.value = L.type;
+      ts.onchange = () => { leSetType(L, ts.value); edited(); render(); };
+      box.append(el('div', { class: 'row' }, el('label', null, '光源类型'), ts));
+      box.append(colRow('颜色', () => L.color, v => { L.color = v; edited(); }));
+      const ir = rangeRow('强度', () => L.intensity, v => { L.intensity = v; edited(); }, -100, 100, 1, '', Math.trunc);
+      const hs = rangeRow('聚光', () => L.hotspot, v => { L.hotspot = v; edited(); }, -100, 100, 1, '', Math.round);
+      if (L.type !== 'spot') { hs.classList.add('dis'); hs.querySelectorAll('input').forEach(i => i.disabled = true); }
+      box.append(ir, hs); leRows.push(ir);
+    }
+    box.append(colRow('着色', () => st.colorize, v => { st.colorize = v; edited(); }));
+    for (const [k, n] of [['exposure', '曝光度'], ['gloss', '光泽'], ['metallic', '金属质感'], ['ambience', '环境']])
+      box.append(rangeRow(n, () => st[k], v => { st[k] = v; edited(); }, -100, 100, 1, '', Math.trunc));
+    const tx = el('select'); for (const [v, n] of [['none', '无'], ['r', '红'], ['g', '绿'], ['b', '蓝'], ['a', '透明度']]) tx.append(el('option', { value: v }, n));
+    tx.value = st.texture;
+    const hr = rangeRow('高度', () => st.height, v => { st.height = v; edited(); }, -100, 100, 1, '', Math.trunc);
+    const syncH = () => { const off = st.texture === 'none'; hr.classList.toggle('dis', off); hr.querySelectorAll('input').forEach(i => i.disabled = off); };
+    tx.onchange = () => { st.texture = tx.value; syncH(); edited(); };
+    box.append(el('div', { class: 'row' }, el('label', null, '纹理'), tx), hr); syncH();
+    if (L) box.append(...lePosRows(L, edited));
+  };
+  render(); leRender = render;
   return box;
 }
-let lightRows = [];
+// 位置数字（PS 只能在画面上拖；手机上拖不准时用这些微调）
+function lePosRows(L, edited) {
+  const [W, H] = curDims(), out = [el('div', { class: 'grp' }, '位置（PS 里只能在画面上拖，这里可以输数字微调）')];
+  const px = (label, k, D, lo, hi) => { const r = rangeRow(label, () => Math.round(L[k] * D), v => { L[k] = v / D; edited(); }, lo, hi, 1, 'px'); leRows.push(r); return r; };
+  if (L.type === 'infinite') {
+    const ang = () => { const az = Math.atan2(L.dy, -L.dx) * 180 / Math.PI, el_ = Math.asin(Math.max(-1, Math.min(1, -L.dz))) * 180 / Math.PI; return [az, el_]; };
+    const setAng = (az, e) => { const a = az * Math.PI / 180, b = e * Math.PI / 180; L.dx = -Math.cos(b) * Math.cos(a); L.dy = Math.cos(b) * Math.sin(a); L.dz = -Math.sin(b); edited(); };
+    const r1 = rangeRow('方向角', () => Math.round(ang()[0]), v => setAng(v, ang()[1]), -180, 180, 1, '°');
+    const r2 = rangeRow('仰角', () => Math.round(ang()[1]), v => setAng(ang()[0], v), 1, 90, 1, '°');
+    leRows.push(r1, r2); out.push(r1, r2);
+  } else {
+    out.push(px('灯 x', 'x', W, -W, 2 * W), px('灯 y', 'y', H, -H, 2 * H), px('灯高', 'z', H, 1, 3 * Math.max(W, H)));
+    if (L.type === 'spot') out.push(px('照射点 x', 'tx', W, -W, 2 * W), px('照射点 y', 'ty', H, -H, 2 * H));
+  }
+  return out;
+}
 
 function buildGrad(st) {
   const box = el('div');
@@ -426,8 +544,7 @@ function setPad(v) {
 const hex = h => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
 function fltCfg(k) {
   const [W, H] = curDims(), L = S.flt.lighting;
-  if (k === 'lighting') return { type: 'lighting', lights: [{ on: true, x: L.x * W, y: L.y * H, z: L.zf * H, tx: L.tx * W, ty: L.ty * H, color: hex(L.color), intensity: L.intensity, focus: L.focus, cone: 90 }],
-    exposure: L.exposure, gloss: L.gloss, metallic: L.metallic, ambience: L.ambience, ambColor: hex(L.ambColor), texture: L.texture, height: L.height, whiteHigh: L.whiteHigh };
+  if (k === 'lighting') return PSFX.leConfig(L, W, H);   // 界面值 → 引擎参数（engine.js）
   if (k === 'surface') return { type: 'surface', radius: S.flt.surface.radius, threshold: S.flt.surface.threshold };
   return { type: 'motion', angle: S.flt.motion.angle, dist: S.flt.motion.dist };
 }
@@ -451,7 +568,7 @@ function buildCfg() {
 }
 let worker = null, reqId = 0, busy = false, pending = false;
 const wver = new Map();   // worker 里缓存的各图层版本
-try { worker = new Worker('worker.js?v=6'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
+try { worker = new Worker('worker.js?v=7'); worker.onmessage = onResult; worker.onerror = () => { worker = null; busy = false; run(); }; } catch (e) { worker = null; }
 const lcache = new Map();
 function localCompose(cfg) {
   for (const L of cfg.layers) {
@@ -622,22 +739,86 @@ function drawOverlay() {
   drawSelection();
   const sec = document.querySelector('.sec[data-k="lighting"]');
   if (!S.flt.lighting.prev || !sec || !sec.classList.contains('open') || !cv.width) return;
-  const [W, H] = curDims(), [kx, ky] = svgK(), L = S.flt.lighting;
-  const P = (fx, fy) => [fx * W * kx, fy * H * ky];
-  const [lx, ly] = P(L.x, L.y), [tx, ty] = P(L.tx, L.ty);
-  const mk = (t, a) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); ov.append(e); return e; };
-  mk('line', { x1: lx, y1: ly, x2: tx, y2: ty, stroke: '#ffd54a', 'stroke-width': 2, 'stroke-dasharray': '5 4' });
-  const t = mk('circle', { cx: tx, cy: ty, r: 11, fill: 'rgba(0,0,0,.25)', stroke: '#ffd54a', 'stroke-width': 3, class: 'h' });
-  const l = mk('circle', { cx: lx, cy: ly, r: 11, fill: '#ffd54a', stroke: '#000', 'stroke-width': 2, class: 'h' });
-  drag(l, 'x', 'y'); drag(t, 'tx', 'ty');
-  for (const r of lightRows) r._sync && r._sync();
+  drawLE();
+  for (const r of leRows) r._sync && r._sync();
 }
-function drag(node, kx, ky) {
+// 画面上的光源控件（同 PS：聚光灯 = 光照范围椭圆，点光 = 圆，无限光 = 球 + 方向杆）。坐标：图像像素，y 向下
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+function spotFoot(L, W, H) {   // 45° 半角光锥和画面的交线
+  const P = [L.x * W, L.y * H, L.z * H], a = nrm3([(L.tx - L.x) * W, (L.ty - L.y) * H, -L.z * H]);
+  const u = nrm3(cross3(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), v = cross3(a, u), c = Math.SQRT1_2, M = 3 * Math.max(W, H);
+  const T = [L.tx * W, L.ty * H], pts = [];
+  for (let i = 0; i < 64; i++) {
+    const t = i / 64 * 2 * Math.PI, r = [0, 1, 2].map(j => (a[j] + (u[j] * Math.cos(t) + v[j] * Math.sin(t))) * c);
+    const k = r[2] < -1e-4 ? -P[2] / r[2] : Infinity;
+    let q = [P[0] + r[0] * k, P[1] + r[1] * k];
+    const dd = Math.hypot(q[0] - T[0], q[1] - T[1]);
+    if (!isFinite(dd) || dd > M) { const hz = nrm3([r[0], r[1], 0]); q = [T[0] + hz[0] * M, T[1] + hz[1] * M]; }
+    pts.push(q);
+  }
+  return pts;
+}
+function drawLE() {
+  const st = S.flt.lighting, [W, H] = curDims(), [kx, ky] = svgK();
+  const sv = (x, y) => [x * kx, y * ky];
+  const mk = (t, a, par) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); (par || ov).append(e); return e; };
+  const order = st.lights.map((_, i) => i).filter(i => i !== st.cur).concat(st.lights.length ? [st.cur] : []);
+  for (const i of order) {
+    const L = st.lights[i], cur = i === st.cur, col = cur ? '#ffd54a' : 'rgba(255,255,255,.7)';
+    const g = mk('g', { opacity: L.on === false ? 0.4 : 1 });
+    const ring = (x, y, r, extra) => mk('circle', Object.assign({ cx: x, cy: y, r, fill: 'rgba(0,0,0,.25)', stroke: col, 'stroke-width': 3, class: 'h' }, extra), g);
+    const sq = (x, y) => mk('rect', { x: x - 7, y: y - 7, width: 14, height: 14, fill: col, stroke: '#000', 'stroke-width': 1.5, class: 'h' }, g);
+    if (L.type === 'spot') {
+      const foot = spotFoot(L, W, H), [cx, cy] = sv(L.tx * W, L.ty * H), [lx, ly] = sv(L.x * W, L.y * H);
+      mk('path', { d: 'M' + foot.map(p => sv(...p).join(',')).join('L') + 'Z', fill: 'none', stroke: col, 'stroke-width': cur ? 2 : 1.5, 'stroke-dasharray': cur ? '' : '6 5' }, g);
+      if (cur) mk('line', { x1: lx, y1: ly, x2: cx, y2: cy, stroke: col, 'stroke-width': 1.5, 'stroke-dasharray': '5 4' }, g);
+      const c = ring(cx, cy, 11);
+      leDrag(c, i, () => ({ x: L.x, y: L.y, tx: L.tx, ty: L.ty }), (p, p0, s) => {
+        const dx = (p[0] - p0[0]) / W, dy = (p[1] - p0[1]) / H; L.x = s.x + dx; L.y = s.y + dy; L.tx = s.tx + dx; L.ty = s.ty + dy; });
+      if (cur) {
+        const l = mk('circle', { cx: lx, cy: ly, r: 9, fill: col, stroke: '#000', 'stroke-width': 2, class: 'h' }, g);
+        leDrag(l, i, null, p => { L.x = p[0] / W; L.y = p[1] / H; });
+        // 椭圆短轴两端（和照射点连线垂直的方向上离中心最远的点附近）放大小把手
+        const T = [L.tx * W, L.ty * H], ax = nrm3([(L.tx - L.x) * W, (L.ty - L.y) * H, 0]), perp = [-ax[1], ax[0]];
+        let best = foot[0], bs = -1; for (const q of foot) { const s = (q[0] - T[0]) * perp[0] + (q[1] - T[1]) * perp[1]; if (s > bs) { bs = s; best = q; } }
+        const h = sq(...sv(...best));
+        leDrag(h, i, () => ({ x: L.x, y: L.y, z: L.z, r0: Math.hypot(best[0] - T[0], best[1] - T[1]) || 1 }), (p, p0, s) => {
+          const k = Math.max(0.05, Math.hypot(p[0] - T[0], p[1] - T[1]) / s.r0);
+          L.x = L.tx + (s.x - L.tx) * k; L.y = L.ty + (s.y - L.ty) * k; L.z = Math.max(1 / H, s.z * k); });
+      }
+    } else if (L.type === 'point') {
+      const [cx, cy] = sv(L.x * W, L.y * H), R = L.z * H * kx;
+      mk('circle', { cx, cy, r: R, fill: 'none', stroke: col, 'stroke-width': cur ? 2 : 1.5, 'stroke-dasharray': cur ? '' : '6 5' }, g);
+      const c = ring(cx, cy, 11);
+      leDrag(c, i, null, p => { L.x = p[0] / W; L.y = p[1] / H; });
+      if (cur) { const h = sq(cx + R, cy); leDrag(h, i, null, p => { L.z = Math.max(1, Math.hypot(p[0] - L.x * W, p[1] - L.y * H)) / H; }); }
+    } else {   // 无限光：放在画面中间，杆头 = 光从哪边来（投影到画面），在圆心 = 正上方
+      const C = [W / 2, H / 2], R = 0.22 * Math.min(W, H), [cx, cy] = sv(...C), Rk = R * kx;
+      const hx = C[0] - L.dx * R, hy = C[1] - L.dy * R, [px, py] = sv(hx, hy);
+      if (cur) mk('circle', { cx, cy, r: Rk, fill: 'rgba(0,0,0,.15)', stroke: col, 'stroke-width': 1.5 }, g);
+      mk('line', { x1: cx, y1: cy, x2: px, y2: py, stroke: col, 'stroke-width': 2.5 }, g);
+      mk('circle', { cx, cy, r: 4, fill: col }, g);
+      const h = ring(px, py, 10, { fill: cur ? col : 'rgba(0,0,0,.25)' });
+      leDrag(h, i, null, p => {
+        let qx = (p[0] - C[0]) / R, qy = (p[1] - C[1]) / R; const m = Math.hypot(qx, qy);
+        if (m > 0.995) { qx *= 0.995 / m; qy *= 0.995 / m; }
+        L.dx = -qx; L.dy = -qy; L.dz = -Math.sqrt(Math.max(0, 1 - qx * qx - qy * qy)); });
+    }
+  }
+}
+function leDrag(node, i, start, move) {
   node.addEventListener('pointerdown', e => {
-    e.preventDefault(); node.setPointerCapture(e.pointerId);
-    const mv = ev => { const r = cv.getBoundingClientRect(); S.flt.lighting[kx] = (ev.clientX - r.left) / r.width; S.flt.lighting[ky] = (ev.clientY - r.top) / r.height; changed(); };
-    const up = () => { node.removeEventListener('pointermove', mv); node.removeEventListener('pointerup', up); node.removeEventListener('pointercancel', up); drawOverlay(); };
-    node.addEventListener('pointermove', mv); node.addEventListener('pointerup', up); node.addEventListener('pointercancel', up);
+    e.preventDefault(); e.stopPropagation();
+    const st = S.flt.lighting; if (st.cur !== i) { st.cur = i; if (leRender) leRender(); }
+    const s = start ? start() : null, [W, H] = curDims();
+    const toImg = ev => { const r = cv.getBoundingClientRect(); return [(ev.clientX - r.left) / r.width * W, (ev.clientY - r.top) / r.height * H]; };
+    const p0 = toImg(e); let moved = false;
+    // 监听挂在 window 上：拖的过程中 drawOverlay 会重画控件，挂在节点上的话节点一被替换就断了
+    const mv = ev => { moved = true; move(toImg(ev), p0, s); st.preset = ''; changed(); };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      if (moved && leRender) leRender(); drawOverlay(); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    drawOverlay();
   });
 }
 

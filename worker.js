@@ -1,4 +1,4 @@
-﻿importScripts('engine.js?v=6');
+importScripts('engine.js?v=7');
 // 图层像素按 id + ver 缓存在 worker 里，只有改过的图层才重新传
 const cache = new Map();
 self.onmessage = e => {

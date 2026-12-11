@@ -1,4 +1,4 @@
-﻿/* PS 2021 图层样式 / 滤镜 复刻引擎（与 Photoshop 2021 逐像素对拍过，见 ps-fx/CLAUDE.md）
+/* PS 2021 图层样式 / 滤镜 复刻引擎（与 Photoshop 2021 逐像素对拍过，见 ps-fx/CLAUDE.md）
  * 浏览器里是全局 PSFX，node 里 module.exports。
  * 图像：{w, h, d: Float32Array(w*h*4)}，RGBA 直通 alpha，0..1。
  */
@@ -377,24 +377,44 @@ function surfaceBlur(img, r, T) {
 }
 
 // 光照效果（聚光灯；纹理通道 → 高度 → 法线）
-const PW_TAB = [[0.5, 0.975], [1, 2.027], [2, 4.235], [3.0315, 6.582], [4.5, 9.973], [6, 13.463], [8, 18.137], [10, 22.821], [12.2, 27.929], [15, 34.476], [20, 46.132]];
-function spotQ(pw) {
-  const T = PW_TAB; if (pw <= T[0][0]) return T[0][1];
-  for (let i = 1; i < T.length; i++) if (pw <= T[i][0]) return T[i - 1][1] + (pw - T[i - 1][0]) * (T[i][1] - T[i - 1][1]) / (T[i][0] - T[i - 1][0]);
-  const a = T[T.length - 2], b = T[T.length - 1]; return b[1] + (pw - b[0]) * (b[1] - a[1]) / (b[0] - a[0]);
+// 聚光衰减 att = (1 - s^q)^k，s = sinθ/sin(锥半角 45°)，方向单位化。afpw → (q, k) 逐个用 PS 拟合（le_fitq6.py，
+// 聚光 -100..100 全范围 max ≤2，残差就是 8 位量化）。afpw = 1（聚光 0）时正好 1 - s² = cos2θ。
+// 单参数 1 - s^q 在聚光高时锥边偏亮，预设「柔化点光」「五处上射光」这类强灯会差到 10 级，所以加了 k。
+const PW_TAB = [[0.25, 0.4442, 0.9754], [0.3125, 0.5663, 0.979], [0.390625, 0.7213, 0.9822], [0.5, 0.9424, 0.986], [0.7, 1.3574, 0.9922], [1, 1.9985, 1.0005],
+  [1.3, 2.6554, 1.0076], [1.608321, 3.3468, 1.0154], [2.282167, 4.8856, 1.0285], [3.0315, 6.6354, 1.0405], [4.76152, 10.7358, 1.0586], [6.214, 14.223, 1.0686],
+  [8.68864, 20.208, 1.0809], [12.277318, 28.8996, 1.0894], [16.413086, 38.9395, 1.0952]];
+function spotQK(pw) {   // 在 ln(afpw) 上线性插值 q/afpw 和 k（两者都很平滑）
+  const T = PW_TAB, x = Math.log(Math.max(1e-3, pw)); let i = 1;
+  while (i < T.length - 1 && pw > T[i][0]) i++;
+  const a = T[i - 1], b = T[i], f = (x - Math.log(a[0])) / (Math.log(b[0]) - Math.log(a[0]));
+  const r = a[1] / a[0] + f * (b[1] / b[0] - a[1] / a[0]), k = a[2] + f * (b[2] - a[2]);
+  return [r * pw, Math.max(0.5, k)];
 }
+// PS 界面数值 ↔ 描述符：强度 mult = 0.04 × 界面值（-100..100）；高度 BmpA = 10 × 界面值（-100..100）；
+// 聚光 afpw = (1 + 0.75 s)^(3 + 2 s)，s = 界面值/100（-100..100）。PS 里 23 个界面值实测全对上：
+// -100→0.25、-50→0.390625、0→1、50→1.375⁴=3.57446、100→1.75⁵=16.41309 …
+function hotspotToAfpw(u) { const s = Math.max(-1, Math.min(1, u / 100)); return Math.pow(1 + 0.75 * s, 3 + 2 * s); }
+function afpwToHotspot(p) {   // 反查（显示用，PS 截断成整数）
+  let lo = -100, hi = 100; for (let k = 0; k < 40; k++) { const m = (lo + hi) / 2; if (hotspotToAfpw(m) < p) lo = m; else hi = m; } return (lo + hi) / 2;
+}
+// 灯：{ type:'spot'|'point'|'infinite', on, x, y, z（图像坐标：y 向下，z 朝观察者），dx, dy, dz（方向，同样 y 向下），color[0..1], mult, afpw, cone }
+// 旧格式（x,y,z,tx,ty,intensity,focus）也认
 function lighting(img, o) {
   const { w, h, d } = img, out = new Float32Array(d.length);
-  // 纹理通道 → 法线（中心差分、四周环绕，k = 高度 × 0.392）
-  const chIdx = { r: 0, g: 1, b: 2, a: 3 }[o.texture], kb = 0.392 * (o.height || 0) * (o.whiteHigh === false ? -1 : 1);
+  // 纹理通道 → 法线（中心差分、四周环绕，k = BmpA × 0.4（17 个预设对过：0.392 时强灯下凹凸边缘差 10 级，0.4 全部 ≤3）；BmpA = 界面「高度」× 10，可为负）
+  const chIdx = { r: 0, g: 1, b: 2, a: 3 }[o.texture], kb = 0.4 * (o.height || 0) * (o.whiteHigh === false ? -1 : 1);
   const camZ = h / 2 / Math.tan(rad(15)), cam = [w / 2, h / 2, o.camZ || camZ];
   const amb = (o.ambience / 100), ac = o.ambColor || [1, 1, 1], gl = o.gloss, mt = (o.metallic + 100) / 200, ex = 1 + o.exposure / 100;
-  const lights = o.lights.filter(L => L.on).map(L => {
-    const pos = [L.x, h - L.y, L.z], tg = [L.tx, h - L.ty, 0];
-    let dv = [tg[0] - pos[0], tg[1] - pos[1], tg[2] - pos[2]]; const dl = Math.hypot(...dv) || 1; dv = dv.map(v => v / dl);
-    const C = rad((L.cone || 90) / 2 + Math.min(0.055, 0.0045 * L.focus));
-    return { pos, dv, col: L.color, I: L.intensity * ex, q: spotQ(L.focus), sinC: Math.sin(C), cosC: Math.cos(C) };
+  const lights = o.lights.filter(L => L.on !== false).map(L => {
+    const type = L.type || 'spot', mult = L.mult !== undefined ? L.mult : L.intensity, afpw = L.afpw !== undefined ? L.afpw : L.focus;
+    const pos = [L.x || 0, h - (L.y || 0), L.z || 0];
+    let dv = L.dx !== undefined ? [L.dx, -L.dy, L.dz] : [L.tx - L.x, -(L.ty - L.y), -L.z];
+    const dl = Math.hypot(...dv) || 1; dv = dv.map(v => v / dl);
+    const C = rad((L.cone || 90) / 2);
+    const [q, k] = spotQK(afpw);
+    return { type, pos, dv, col: L.color, I: mult * ex, q, k, sinC: Math.sin(C), cosC: Math.cos(C) };
   });
+  const SPC = o.specC || 2 / 15, SPN = o.specN || 2;   // 高光 = (光泽+100)/200 · 2/15 · I · sp · (N·H)²（光泽 1400 的预设「交叉光」验证过指数就是 2）
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = y * w + x;
     let N0 = 0, N1 = 0, N2 = 1;
@@ -403,19 +423,25 @@ function lighting(img, o) {
       const U = d[(((y - 1 + h) % h) * w + x) * 4 + chIdx], D = d[(((y + 1) % h) * w + x) * 4 + chIdx];
       const gx = (R - L) / 2, gy = (D - U) / 2; N0 = -kb * gx; N1 = kb * gy; const nn = Math.hypot(N0, N1, 1); N0 /= nn; N1 /= nn; N2 = 1 / nn;
     }
-    const Px = x + 0.5, Py = h - (y + 0.5);
+    const Px = x + 0.5, Py = h - (y + 0.5);   // 像素中心（实测：换成角点误差大几十倍）
     let Vx = cam[0] - Px, Vy = cam[1] - Py, Vz = cam[2]; const vl = Math.hypot(Vx, Vy, Vz); Vx /= vl; Vy /= vl; Vz /= vl;
     const obj = [d[i * 4], d[i * 4 + 1], d[i * 4 + 2]], acc = [obj[0] * ac[0] * amb, obj[1] * ac[1] * amb, obj[2] * ac[2] * amb];
     for (const L of lights) {
-      let vx = Px - L.pos[0], vy = Py - L.pos[1], vz = -L.pos[2]; const dl = Math.hypot(vx, vy, vz); vx /= dl; vy /= dl; vz /= dl;
-      const cth = Math.max(-1, Math.min(1, 0.99845 * (vx * L.dv[0] + vy * L.dv[1] + vz * L.dv[2])));   // PS 灯光矩阵方向行长度恒为 0.99845
-      if (cth <= L.cosC) continue;
-      const sn = Math.sqrt(Math.max(0, 1 - cth * cth)) / L.sinC; if (sn >= 1) continue;
-      const sp = 1 - Math.pow(sn, L.q);
+      let vx, vy, vz, sp = 1;
+      if (L.type === 'infinite') { vx = L.dv[0]; vy = L.dv[1]; vz = L.dv[2]; }
+      else {
+        vx = Px - L.pos[0]; vy = Py - L.pos[1]; vz = -L.pos[2]; const dl = Math.hypot(vx, vy, vz); vx /= dl; vy /= dl; vz /= dl;
+        if (L.type === 'spot') {   // 点光没有距离衰减（实测），聚光灯只多一个锥形衰减
+          const cth = Math.max(-1, Math.min(1, vx * L.dv[0] + vy * L.dv[1] + vz * L.dv[2]));   // 方向单位化（矩阵里那个 0.99845 长度不参与）
+          if (cth <= L.cosC) continue;
+          const sn = Math.sqrt(Math.max(0, 1 - cth * cth)) / L.sinC; if (sn >= 1) continue;
+          sp = Math.pow(1 - Math.pow(sn, L.q), L.k);
+        }
+      }
       const cosI = Math.max(0, -(vx * N0 + vy * N1 + vz * N2));
       let hx = -vx + Vx, hy = -vy + Vy, hz = -vz + Vz; const hl = Math.hypot(hx, hy, hz); hx /= hl; hy /= hl; hz /= hl;
       const nh = Math.max(0, Math.min(1, hx * N0 + hy * N1 + hz * N2));
-      const spec = (gl + 100) / 200 * 0.1336 * L.I * sp * Math.pow(nh, 2.12);
+      const spec = (gl + 100) / 200 * SPC * L.I * sp * Math.pow(nh, SPN);   // 背光面（cosI≤0）也有高光：实测关掉会差几十级
       for (let k = 0; k < 3; k++) {
         acc[k] += obj[k] * L.col[k] * L.I * cosI * sp + (L.col[k] * (1 - mt) + obj[k] * L.col[k] * mt) * spec;
       }
@@ -499,6 +525,21 @@ function padImage(img, P) {
 function fromRGBA8(w, h, u8) { const d = new Float32Array(w * h * 4); for (let i = 0; i < d.length; i++) d[i] = u8[i] / 255; return { w, h, d }; }
 function toRGBA8(img) { const u = new Uint8ClampedArray(img.d.length); for (let i = 0; i < u.length; i++) u[i] = Math.round(img.d[i] * 255); return u; }
 
-const api = { render, compose, applyFilter, shiftImg, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
+// 光照效果「界面值」（app.js 的 S.flt.lighting、le_presets.js 的预设，全是 PS 界面上的数）→ lighting() 的参数。
+// 灯位置按画布归一化：x/W、y/H（y 向下）、z/H；聚光灯另有照射点 tx,ty；无限光存方向 dx,dy,dz（y 向下，dz<0 朝画面）。
+// mult = 0.04×强度，afpw = (1+0.75s)^(3+2s)，BmpA = 10×高度
+function leConfig(st, W, H) {
+  const hx = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16) / 255);
+  const lights = st.lights.map(l => {
+    const o = { type: l.type, on: l.on !== false, color: hx(l.color), mult: 0.04 * l.intensity, afpw: hotspotToAfpw(l.hotspot || 0), cone: 90 };
+    if (l.type === 'infinite') Object.assign(o, { dx: l.dx, dy: l.dy, dz: l.dz });
+    else Object.assign(o, { x: l.x * W, y: l.y * H, z: l.z * H },
+      l.type === 'spot' ? { dx: (l.tx - l.x) * W, dy: (l.ty - l.y) * H, dz: -l.z * H } : { dx: 0, dy: 0, dz: -1 });
+    return o;
+  });
+  return { type: 'lighting', lights, exposure: st.exposure, gloss: st.gloss, metallic: st.metallic, ambience: st.ambience,
+    ambColor: hx(st.colorize), texture: st.texture, height: st.height * 10 };
+}
+const api = { render, compose, applyFilter, shiftImg, mixSel, layerStyle, motionBlur, surfaceBlur, lighting, hotspotToAfpw, afpwToHotspot, leConfig, bevelMaps, fromRGBA8, toRGBA8, padImage, ioff, gradEval };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.PSFX = api;
 })(typeof self !== 'undefined' ? self : this);

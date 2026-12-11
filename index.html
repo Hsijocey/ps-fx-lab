@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -67,6 +67,12 @@ button:active{filter:brightness(1.2)}
 .row input[type=number]{width:100%;background:#1b1c1f;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 4px;font:inherit;text-align:right}
 .row select{grid-column:2 / span 2;background:#1b1c1f;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit}
 .row .cc{grid-column:2 / span 2;display:flex;gap:10px;align-items:center}
+.row.dis{opacity:.4}
+.row .cc.wrapb{flex-wrap:wrap;gap:6px}
+.lelist{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.lerow{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);cursor:pointer;font-size:13px}
+.lerow.cur{border-color:var(--acc);background:#2d3a52}
+.leic{width:18px;text-align:center;color:#ffd54a}
 input[type=color]{width:44px;height:30px;border:1px solid var(--line);border-radius:6px;background:none;padding:0}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 .sw{position:relative;width:40px;height:24px;flex:none}
@@ -154,7 +160,8 @@ input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
     <div id="pxOut"></div>
   </div>
 </div>
-<script src="engine.js?v=6"></script>
-<script src="app.js?v=6"></script>
+<script src="engine.js?v=7"></script>
+<script src="le_presets.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
